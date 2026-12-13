@@ -290,6 +290,9 @@ func doElevated(arg, what string) {
 func layout(w, h int32) {
 	const pad, bh = 10, 30
 	n := int32(len(buttons))
+	if n == 0 { // WM_SIZE during CreateWindowEx, before the controls exist
+		return
+	}
 	bw := (w - pad*(n+1)) / n
 	for i, b := range buttons {
 		pMoveWindow.Call(b, uintptr(pad+int32(i)*(bw+pad)), pad, uintptr(bw), bh, 1)
