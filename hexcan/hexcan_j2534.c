@@ -15,7 +15,7 @@
 #include <stddef.h>
 
 #define API __stdcall
-#define DLL_VERSION "1.1.1"
+#define DLL_VERSION "1.1.2"
 
 /* ---------------- J2534 declarations ---------------- */
 
