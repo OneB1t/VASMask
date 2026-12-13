@@ -10,14 +10,14 @@ import (
 	"unsafe"
 )
 
-// HEX-CAN: a HEX-USB+CAN cable used as a plain CAN adapter through the VASMask
+// HEX-V2: a HEX-V2 cable used as a plain CAN adapter through the VASMask
 // J2534 driver (hexcan\VASMask_HEXCAN.dll, 32-bit). The VW D-PDU API lists every
 // J2534 device of the 32-bit registry view as a J2534 module, and the 64-bit shim
-// masks the one whose name contains "HEX-CAN" (MatchName) as a VAS6154A.
+// masks the one whose name contains "HEX-V2" (MatchName) as a VAS6154A.
 
 const (
-	hexcanKey  = `SOFTWARE\PassThruSupport.04.04\VASMask HEX-CAN`
-	hexcanName = "HEX-CAN"
+	hexcanKey  = `SOFTWARE\PassThruSupport.04.04\VASMask HEX-V2`
+	hexcanName = "HEX-V2"
 	hexcanDLL  = "VASMask_HEXCAN.dll"
 )
 
@@ -84,7 +84,7 @@ func regErr(r uintptr, what string) error {
 	return fmt.Errorf("%s: %w", what, syscall.Errno(r))
 }
 
-// registerHexcan writes the J2534 registration of the HEX-CAN driver.
+// registerHexcan writes the J2534 registration of the HEX-V2 driver.
 func registerHexcan(dll string) error {
 	if _, err := os.Stat(dll); err != nil {
 		return fmt.Errorf("missing %s", dll)
@@ -97,7 +97,7 @@ func registerHexcan(dll string) error {
 	}
 	defer pRegCloseKey.Call(k)
 	str := map[string]string{
-		"Vendor":             "VASMask HEX-CAN",
+		"Vendor":             "VASMask HEX-V2",
 		"Name":               hexcanName,
 		"FunctionLibrary":    dll,
 		"ProtocolsSupported": "CAN",

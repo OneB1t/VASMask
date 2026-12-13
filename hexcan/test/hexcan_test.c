@@ -89,7 +89,7 @@ int main(int argc, char **argv)
 			ReadMsgs(ch, rx, &n, 100);
 			frames += n;
 		}
-		printf("HEX-CAN is in dumb CAN mode (500 kbit/s): %lu frame(s) seen on the bus in 1 s\n", frames);
+		printf("HEX-V2 is in dumb CAN mode (500 kbit/s): %lu frame(s) seen on the bus in 1 s\n", frames);
 		Disconnect(ch);
 		Close(devId);
 		return 0;

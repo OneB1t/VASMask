@@ -202,7 +202,7 @@ func runTest(shimPath, mdfPath string, log func(string, ...any)) testResult {
 	log("PDUGetModuleIds: %d module(s)", item.NumEntries)
 	if item.NumEntries == 0 {
 		api.call("PDUDestroyItem", list)
-		return testResult{false, "No VCI found. Is the VAS5054A (or the HEX-CAN cable) plugged in?"}
+		return testResult{false, "No VCI found. Is the VAS5054A (or the HEX-V2 cable) plugged in?"}
 	}
 	mods := unsafe.Slice((*moduleData)(unsafe.Pointer(item.pModuleData)), item.NumEntries)
 	pick := -1

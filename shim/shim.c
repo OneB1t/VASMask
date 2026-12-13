@@ -211,7 +211,7 @@ static int identityMasked(UNUM32 hMod)
 }
 
 /* MatchName is a '|' separated list: the module is masked when its name
- * contains any entry (e.g. "VAS5054|HEX-CAN"). */
+ * contains any entry (e.g. "VAS5054|HEX-V2"). */
 static int nameMatches(const char *name)
 {
 	const char *p = cfgMatch;

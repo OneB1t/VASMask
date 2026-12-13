@@ -1,5 +1,5 @@
 /*
- * SAE J2534-1 (04.04) PassThru driver for a HEX-USB+CAN cable used as a plain
+ * SAE J2534-1 (04.04) PassThru driver for a HEX-V2 cable used as a plain
  * ("dumb") CAN adapter, so the VW D-PDU API sees it as a J2534 module that the
  * VAS6154 mask shim can present as a VAS6154A.
  *
@@ -324,7 +324,7 @@ static BOOL CALLBACK init(PINIT_ONCE once, PVOID param, PVOID *ctx)
 	deriveSessionKey();
 	char k[64];
 	hexs(k, sizeof k, sessionKey, 16);
-	logf("==== HEX-CAN J2534 " DLL_VERSION " loaded, pid %lu, session key %s", GetCurrentProcessId(), k);
+	logf("==== HEX-V2 J2534 " DLL_VERSION " loaded, pid %lu, session key %s", GetCurrentProcessId(), k);
 	return TRUE;
 }
 
@@ -1079,7 +1079,7 @@ long API PassThruReadVersion(unsigned long DeviceID, char *pFirmwareVersion, cha
 	if (!pFirmwareVersion || !pDllVersion || !pApiVersion)
 		LEAVE(fail(ERR_NULL_PARAMETER, "NULL parameter"));
 	snprintf(pFirmwareVersion, 80, "%d.%02d", fwMajor, fwMinor);
-	snprintf(pDllVersion, 80, "VASMask HEX-CAN " DLL_VERSION);
+	snprintf(pDllVersion, 80, "VASMask HEX-V2 " DLL_VERSION);
 	snprintf(pApiVersion, 80, "04.04");
 	LEAVE(STATUS_NOERROR);
 }

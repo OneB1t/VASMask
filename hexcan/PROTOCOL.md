@@ -1,6 +1,6 @@
-# HEX-USB+CAN "dumb" CAN protocol
+# HEX-V2 "dumb" CAN protocol
 
-How a HEX-USB+CAN cable is driven as a plain ("dumb") CAN adapter: the host
+How a HEX-V2 cable is driven as a plain ("dumb") CAN adapter: the host
 talks to the cable firmware directly and gets raw CAN frames from its MCP2515
 CAN controller, without VCDS.
 

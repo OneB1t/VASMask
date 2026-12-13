@@ -1,5 +1,5 @@
 /*
- * Cable simulator for the HEX-CAN J2534 test: a stand-in FTD2XX.DLL that speaks
+ * Cable simulator for the HEX-V2 J2534 test: a stand-in FTD2XX.DLL that speaks
  * the cable side of PROTOCOL.md. It checks every host frame (checksum, session
  * key, frame counter) and answers a CAN frame to 0x7E0 with one from 0x7E8
  * carrying the same data with the first byte + 0x40.

@@ -113,7 +113,7 @@ type shellExecuteInfo struct {
 
 var (
 	hwndMain, hwndStatus, hwndLog uintptr
-	// rows[0]: VAS5054A section, rows[1]: HEX-CAN section (64-bit only); one group box each.
+	// rows[0]: VAS5054A section, rows[1]: HEX-V2 section (64-bit only); one group box each.
 	rows         [2][]uintptr
 	groups       [2]uintptr
 	hexcanToggle uintptr
@@ -149,7 +149,7 @@ func enableButtons(on bool) {
 	}
 }
 
-// doDumbMode switches the HEX-CAN cable into dumb CAN mode now through the
+// doDumbMode switches the HEX-V2 cable into dumb CAN mode now through the
 // driver's test tool (32-bit, the GUI is 64-bit) and shows its output.
 func doDumbMode() {
 	if !busy.TryLock() {
@@ -158,34 +158,34 @@ func doDumbMode() {
 	enableButtons(false)
 	go func() {
 		defer func() { enableButtons(true); busy.Unlock() }()
-		setStatus("Switching the HEX-CAN cable to dumb mode...", 0x606060)
-		logLine("---- HEX-CAN dumb mode (close VCDS and ODIS first) ----")
+		setStatus("Switching the HEX-V2 cable to dumb mode...", 0x606060)
+		logLine("---- HEX-V2 dumb mode (close VCDS and ODIS first) ----")
 		out, err := runHexcanTool("-switch")
 		for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
 			logLine("%s", strings.TrimRight(l, "\r"))
 		}
 		if err != nil {
-			setStatus("FAILED - HEX-CAN not switched: "+err.Error()+" (see log)", 0x2020C0)
+			setStatus("FAILED - HEX-V2 not switched: "+err.Error()+" (see log)", 0x2020C0)
 			return
 		}
-		setStatus("HEX-CAN is in dumb CAN mode. The driver repeats this switch on every connect.", 0x208020)
+		setStatus("HEX-V2 is in dumb CAN mode. The driver repeats this switch on every connect.", 0x208020)
 	}()
 }
 
-// hexcanLabel is the text of the HEX-CAN button for the current registration.
+// hexcanLabel is the text of the HEX-V2 button for the current registration.
 func hexcanLabel() string {
 	if hexcanRegistered() != "" {
-		return "Remove HEX-CAN cable"
+		return "Remove HEX-V2 cable"
 	}
-	return "Use HEX-CAN cable"
+	return "Use HEX-V2 cable"
 }
 
 func refreshInstallState() {
 	if hexcanAvailable() {
 		if lib := hexcanRegistered(); lib != "" {
-			logLine("HEX-CAN: J2534 driver registered (%s); the shim shows it as VAS6154A.", lib)
+			logLine("HEX-V2: J2534 driver registered (%s); the shim shows it as VAS6154A.", lib)
 		} else {
-			logLine("HEX-CAN: J2534 driver not registered. \"Use HEX-CAN cable\" lets a HEX-USB+CAN act as the VAS6154.")
+			logLine("HEX-V2: J2534 driver not registered. \"Use HEX-V2 cable\" lets the HEX-V2 act as the VAS6154.")
 		}
 		pSetWindowTextW.Call(hexcanToggle, uintptr(unsafe.Pointer(u16(hexcanLabel()))))
 	}
@@ -275,7 +275,7 @@ func doElevated(arg, what string) {
 		}
 		refreshInstallState()
 		if arg == "-hexcan-register" && hexcanRegistered() != "" {
-			setStatus("HEX-CAN cable registered as J2534 device. Install into ODIS too, then press \"Run test\".", 0x208020)
+			setStatus("HEX-V2 cable registered as J2534 device. Install into ODIS too, then press \"Run test\".", 0x208020)
 		} else if arg == "-install" && len(installedAPIs()) > 0 {
 			setStatus("Installed. In ODIS select the diagnostic interface VAS6154, then restart ODIS.", 0x208020)
 		} else if arg == "-uninstall" && len(installedAPIs()) == 0 {
@@ -336,9 +336,9 @@ func wndProc(hwnd uintptr, m uint32, wp, lp uintptr) uintptr {
 			exec.Command("notepad.exe", filepath.Join(exeDir, "hexcan", "hexcan.log")).Start()
 		case idHexcan:
 			if hexcanRegistered() != "" {
-				doElevated("-hexcan-unregister", "Removing the HEX-CAN J2534 driver")
+				doElevated("-hexcan-unregister", "Removing the HEX-V2 J2534 driver")
 			} else {
-				doElevated("-hexcan-register", "Registering the HEX-CAN J2534 driver")
+				doElevated("-hexcan-register", "Registering the HEX-V2 J2534 driver")
 			}
 		}
 		return 0
@@ -406,7 +406,7 @@ func main() {
 
 	title := "VAS6154 Mask for VAS5054A (" + plat.name + ")"
 	if hexcanAvailable() {
-		title = "VAS6154 Mask for VAS5054A and HEX-CAN (" + plat.name + ")"
+		title = "VAS6154 Mask for VAS5054A and HEX-V2 (" + plat.name + ")"
 	}
 	hwndMain, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("VAS6154Mask"))),
 		uintptr(unsafe.Pointer(u16(title))), wsOverlappedWin|wsVisible,
@@ -430,9 +430,9 @@ func main() {
 	groups[0] = control("VAS5054A", bsGroupBox|wsClipSiblings, 0)
 	if hexcanAvailable() {
 		hexcanToggle = button(hexcanLabel(), idHexcan)
-		rows[1] = []uintptr{hexcanToggle, button("Switch HEX-CAN to dumb mode", idDumbMode),
-			button("Open HEX-CAN log", idHexcanLog)}
-		groups[1] = control("HEX-CAN cable (HEX-USB+CAN as VAS6154): register it here, then use Install and Run test above",
+		rows[1] = []uintptr{hexcanToggle, button("Switch HEX-V2 to dumb mode", idDumbMode),
+			button("Open HEX-V2 log", idHexcanLog)}
+		groups[1] = control("HEX-V2 cable as VAS6154: register it here, then use Install and Run test above",
 			bsGroupBox|wsClipSiblings, 0)
 	}
 	hwndStatus, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))),
