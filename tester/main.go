@@ -21,6 +21,9 @@ import (
 	"unsafe"
 )
 
+// version is set at build time from the VERSION file (-ldflags -X main.version=...).
+var version = "dev"
+
 var (
 	user32   = syscall.NewLazyDLL("user32.dll")
 	gdi32    = syscall.NewLazyDLL("gdi32.dll")
@@ -431,9 +434,9 @@ func main() {
 	wc.cbSize = uint32(unsafe.Sizeof(wc))
 	pRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
-	title := "VAS6154 Mask for VAS5054A (" + plat.name + ")"
+	title := "VAS6154 Mask v" + version + " for VAS5054A (" + plat.name + ")"
 	if hexcanAvailable() {
-		title = "VAS6154 Mask for VAS5054A and HEX-V2 (" + plat.name + ")"
+		title = "VAS6154 Mask v" + version + " for VAS5054A and HEX-V2 (" + plat.name + ")"
 	}
 	hwndMain, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("VAS6154Mask"))),
 		uintptr(unsafe.Pointer(u16(title))), wsOverlappedWin|wsVisible,

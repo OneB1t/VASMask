@@ -34,13 +34,15 @@ if (-not (Test-Path dist\x64\hexcan\hexcan.ini)) { Copy-Item hexcan\hexcan.ini d
 if (-not (Test-Path dist\vas6154shim.ini)) { Copy-Item shim\vas6154shim.ini dist\ }
 if (-not (Test-Path dist\x64\vas6154shim.ini)) { Copy-Item shim\vas6154shim64.ini dist\x64\vas6154shim.ini }
 
+$version = (Get-Content VERSION -Raw).Trim()
+$ldflags = "-H windowsgui -X main.version=$version"
 $env:CGO_ENABLED = '0'
 Push-Location tester
 try {
 	$env:GOARCH = '386'
-	Run go @('build', '-ldflags', '-H windowsgui', '-o', '..\dist\VAS6154Mask.exe', '.')
+	Run go @('build', '-ldflags', $ldflags, '-o', '..\dist\VAS6154Mask.exe', '.')
 	$env:GOARCH = 'amd64'
-	Run go @('build', '-ldflags', '-H windowsgui', '-o', '..\dist\x64\VAS6154Mask64.exe', '.')
+	Run go @('build', '-ldflags', $ldflags, '-o', '..\dist\x64\VAS6154Mask64.exe', '.')
 } finally {
 	Pop-Location
 	Remove-Item Env:GOARCH, Env:CGO_ENABLED -ErrorAction SilentlyContinue

@@ -29,6 +29,7 @@ cp hexcan/PROTOCOL.md dist/x64/hexcan/
 [ -f dist/vas6154shim.ini ] || cp shim/vas6154shim.ini dist/
 [ -f dist/x64/vas6154shim.ini ] || cp shim/vas6154shim64.ini dist/x64/vas6154shim.ini
 
-(cd tester && GOARCH=386 CGO_ENABLED=0 go build -ldflags "-H windowsgui" -o ../dist/VAS6154Mask.exe .)
-(cd tester && GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-H windowsgui" -o ../dist/x64/VAS6154Mask64.exe .)
+VERSION=$(tr -d ' \r\n' < VERSION)
+(cd tester && GOARCH=386 CGO_ENABLED=0 go build -ldflags "-H windowsgui -X main.version=$VERSION" -o ../dist/VAS6154Mask.exe .)
+(cd tester && GOARCH=amd64 CGO_ENABLED=0 go build -ldflags "-H windowsgui -X main.version=$VERSION" -o ../dist/x64/VAS6154Mask64.exe .)
 ls -la dist dist/x64
