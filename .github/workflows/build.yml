@@ -42,7 +42,7 @@ jobs:
         run: |
           $version = (Get-Content VERSION -Raw).Trim()
           $zip = "VASMask-$version.zip"
-          Remove-Item dist\*.log, dist\x64\*.log -ErrorAction SilentlyContinue
+          Remove-Item dist\*.log, dist\x86\*.log -ErrorAction SilentlyContinue
           Copy-Item LICENSE, README.md dist\
           Compress-Archive -Path dist\* -DestinationPath $zip
           "version=$version" >> $env:GITHUB_OUTPUT

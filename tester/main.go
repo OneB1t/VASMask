@@ -3,8 +3,8 @@
 // Build one per D-PDU API bitness (see build.sh); each exe tests and installs
 // the shim DLL of its own bitness next to it:
 //
-//	GOARCH=386   -> dist\VAS6154Mask.exe       (Softing D-PDU API, 32-bit ODIS)
-//	GOARCH=amd64 -> distd\VAS6154Mask64.exe (VW D-PDU API, 64-bit ODIS)
+//	GOARCH=amd64 -> dist\VAS6154Mask64.exe   (VW D-PDU API, 64-bit ODIS, HEX-V2)
+//	GOARCH=386   -> dist\x86\VAS6154Mask.exe (Softing D-PDU API, 32-bit ODIS)
 package main
 
 import (

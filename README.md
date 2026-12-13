@@ -16,6 +16,9 @@ and resource ids.
 against the connected interface, installs it into the D-PDU API root file and
 restores the original state.
 
+In the release zip, `VAS6154Mask64.exe` (64-bit, with the HEX-V2 buttons) is in
+the top folder and `x86\VAS6154Mask.exe` (32-bit, Softing) is in `x86\`.
+
 ## HEX-V2 cable as VAS6154 (64-bit)
 
 A HEX-V2 cable can stand in for the VAS5054A on the 64-bit path.
@@ -72,7 +75,7 @@ push is built and tested, and a push to `main` publishes release `v<VERSION>`
 with a zip of `dist\` when that release does not exist yet. To release a new
 version, bump `VERSION`.
 
-The output goes to `dist\` (32-bit) and `dist\x64\` (64-bit). Tests:
+The output goes to `dist\` (64-bit, with HEX-V2) and `dist\x86\` (32-bit). Tests:
 `cd tester; go test .` (some tests read the real D-PDU API files and are
 skipped when those are not installed).
 
