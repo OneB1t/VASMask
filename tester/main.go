@@ -69,6 +69,9 @@ const (
 	esMultiline     = 0x0004
 	esAutoVScroll   = 0x0040
 	esReadOnly      = 0x0800
+	bsMultiline     = 0x2000
+	bsGroupBox      = 0x0007
+	wsClipSiblings  = 0x04000000
 
 	idTest      = 101
 	idInstall   = 102
@@ -76,6 +79,7 @@ const (
 	idOpenLog   = 104
 	idHexcan    = 105
 	idDumbMode  = 106
+	idHexcanLog = 107
 )
 
 type wndClassEx struct {
@@ -96,24 +100,27 @@ type msg struct {
 }
 
 type shellExecuteInfo struct {
-	cbSize, fMask                            uint32
-	hwnd                                     uintptr
-	lpVerb, lpFile, lpParameters, lpDir      *uint16
-	nShow                                    int32
-	hInstApp, lpIDList                       uintptr
-	lpClass                                  *uint16
-	hkeyClass                                uintptr
-	dwHotKey                                 uint32
-	hIconOrMonitor, hProcess                 uintptr
+	cbSize, fMask                       uint32
+	hwnd                                uintptr
+	lpVerb, lpFile, lpParameters, lpDir *uint16
+	nShow                               int32
+	hInstApp, lpIDList                  uintptr
+	lpClass                             *uint16
+	hkeyClass                           uintptr
+	dwHotKey                            uint32
+	hIconOrMonitor, hProcess            uintptr
 }
 
 var (
 	hwndMain, hwndStatus, hwndLog uintptr
-	buttons                       []uintptr
-	statusColor                   uintptr = 0x606060
-	dist                          distFiles
-	exeDir                        string
-	busy                          sync.Mutex
+	// rows[0]: VAS5054A section, rows[1]: HEX-CAN section (64-bit only); one group box each.
+	rows         [2][]uintptr
+	groups       [2]uintptr
+	hexcanToggle uintptr
+	statusColor  uintptr = 0x606060
+	dist         distFiles
+	exeDir       string
+	busy         sync.Mutex
 )
 
 func u16(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
@@ -135,22 +142,11 @@ func enableButtons(on bool) {
 	if on {
 		v = 1
 	}
-	for _, b := range buttons {
-		pEnableWindow.Call(b, v)
+	for _, row := range rows {
+		for _, b := range row {
+			pEnableWindow.Call(b, v)
+		}
 	}
-}
-
-// hexcanLabel is the text of the HEX-CAN button for the current registration.
-// buttonID: Test, Install, Restore, Log, then on 64-bit "dumb mode" and the
-// HEX-CAN register toggle, which stays the last button.
-func buttonID(i, n int) int {
-	if n > 4 && i == n-1 {
-		return idHexcan
-	}
-	if i == 4 {
-		return idDumbMode
-	}
-	return idTest + i
 }
 
 // doDumbMode switches the HEX-CAN cable into dumb CAN mode now through the
@@ -176,6 +172,7 @@ func doDumbMode() {
 	}()
 }
 
+// hexcanLabel is the text of the HEX-CAN button for the current registration.
 func hexcanLabel() string {
 	if hexcanRegistered() != "" {
 		return "Remove HEX-CAN cable"
@@ -190,7 +187,7 @@ func refreshInstallState() {
 		} else {
 			logLine("HEX-CAN: J2534 driver not registered. \"Use HEX-CAN cable\" lets a HEX-USB+CAN act as the VAS6154.")
 		}
-		pSetWindowTextW.Call(buttons[len(buttons)-1], uintptr(unsafe.Pointer(u16(hexcanLabel()))))
+		pSetWindowTextW.Call(hexcanToggle, uintptr(unsafe.Pointer(u16(hexcanLabel()))))
 	}
 	on := installedAPIs()
 	for _, api := range plat.apis {
@@ -288,17 +285,26 @@ func doElevated(arg, what string) {
 }
 
 func layout(w, h int32) {
-	const pad, bh = 10, 30
-	n := int32(len(buttons))
-	if n == 0 { // WM_SIZE during CreateWindowEx, before the controls exist
+	const pad, bh = 10, 40      // two text lines: long labels wrap
+	const caption, cols = 20, 4 // group box title height; button columns in both sections
+	if len(rows[0]) == 0 {      // WM_SIZE during CreateWindowEx, before the controls exist
 		return
 	}
-	bw := (w - pad*(n+1)) / n
-	for i, b := range buttons {
-		pMoveWindow.Call(b, uintptr(pad+int32(i)*(bw+pad)), pad, uintptr(bw), bh, 1)
+	bw := (w - pad*2 - pad*(cols+1)) / cols
+	y := int32(pad)
+	for r, row := range rows {
+		if len(row) == 0 {
+			continue
+		}
+		gh := int32(caption + bh + pad)
+		pMoveWindow.Call(groups[r], pad, uintptr(y), uintptr(w-pad*2), uintptr(gh), 1)
+		for i, b := range row {
+			pMoveWindow.Call(b, uintptr(pad*2+int32(i)*(bw+pad)), uintptr(y+caption), uintptr(bw), bh, 1)
+		}
+		y += gh + pad
 	}
-	pMoveWindow.Call(hwndStatus, pad, pad*2+bh, uintptr(w-pad*2), 48, 1)
-	top := int32(pad*3 + bh + 48)
+	pMoveWindow.Call(hwndStatus, pad, uintptr(y), uintptr(w-pad*2), 48, 1)
+	top := y + 48 + pad
 	pMoveWindow.Call(hwndLog, pad, uintptr(top), uintptr(w-pad*2), uintptr(h-top-pad), 1)
 }
 
@@ -326,6 +332,8 @@ func wndProc(hwnd uintptr, m uint32, wp, lp uintptr) uintptr {
 			exec.Command("notepad.exe", filepath.Join(exeDir, "vas6154shim.log")).Start()
 		case idDumbMode:
 			doDumbMode()
+		case idHexcanLog:
+			exec.Command("notepad.exe", filepath.Join(exeDir, "hexcan", "hexcan.log")).Start()
 		case idHexcan:
 			if hexcanRegistered() != "" {
 				doElevated("-hexcan-unregister", "Removing the HEX-CAN J2534 driver")
@@ -396,24 +404,36 @@ func main() {
 	wc.cbSize = uint32(unsafe.Sizeof(wc))
 	pRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
+	title := "VAS6154 Mask for VAS5054A (" + plat.name + ")"
+	if hexcanAvailable() {
+		title = "VAS6154 Mask for VAS5054A and HEX-CAN (" + plat.name + ")"
+	}
 	hwndMain, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("VAS6154Mask"))),
-		uintptr(unsafe.Pointer(u16("VAS6154 Mask for VAS5054A ("+plat.name+")"))), wsOverlappedWin|wsVisible,
-		0x80000000, 0x80000000, 900, 600, 0, 0, hInst, 0)
+		uintptr(unsafe.Pointer(u16(title))), wsOverlappedWin|wsVisible,
+		0x80000000, 0x80000000, 1000, 680, 0, 0, hInst, 0)
 
 	// Button font; small enough for "Install into ODIS + ContiTool" on a quarter-width button.
 	uiFont, _, _ := pCreateFontW.Call(^uintptr(13), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(u16("Segoe UI"))))
 	boldFont, _, _ := pCreateFontW.Call(^uintptr(19), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(u16("Segoe UI"))))
 	monoFont, _, _ := pCreateFontW.Call(^uintptr(14), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(u16("Consolas"))))
 
-	labels := []string{"Run test", "Install into " + plat.users, "Restore original", "Open shim log"}
-	if hexcanAvailable() {
-		labels = append(labels, "Switch HEX-CAN to dumb mode", hexcanLabel())
+	control := func(text string, style, id uintptr) uintptr {
+		h, _, _ := pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("BUTTON"))),
+			uintptr(unsafe.Pointer(u16(text))), wsChild|wsVisible|style, 0, 0, 0, 0, hwndMain, id, hInst, 0)
+		pSendMessageW.Call(h, wmSetFont, uiFont, 1)
+		return h
 	}
-	buttons = make([]uintptr, len(labels))
-	for i, l := range labels {
-		buttons[i], _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("BUTTON"))),
-			uintptr(unsafe.Pointer(u16(l))), wsChild|wsVisible, 0, 0, 0, 0, hwndMain, uintptr(buttonID(i, len(labels))), hInst, 0)
-		pSendMessageW.Call(buttons[i], wmSetFont, uiFont, 1)
+	button := func(text string, id uintptr) uintptr { return control(text, bsMultiline, id) }
+	rows[0] = []uintptr{button("Run test", idTest), button("Install into "+plat.users, idInstall),
+		button("Restore original", idUninstall), button("Open shim log", idOpenLog)}
+	// Group boxes after the buttons: lower in the z-order, so they never paint over them.
+	groups[0] = control("VAS5054A", bsGroupBox|wsClipSiblings, 0)
+	if hexcanAvailable() {
+		hexcanToggle = button(hexcanLabel(), idHexcan)
+		rows[1] = []uintptr{hexcanToggle, button("Switch HEX-CAN to dumb mode", idDumbMode),
+			button("Open HEX-CAN log", idHexcanLog)}
+		groups[1] = control("HEX-CAN cable (HEX-USB+CAN as VAS6154): register it here, then use Install and Run test above",
+			bsGroupBox|wsClipSiblings, 0)
 	}
 	hwndStatus, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))),
 		uintptr(unsafe.Pointer(u16("Plug in the VAS5054A, close ODIS, then press \"Run test\"."))),
@@ -425,7 +445,7 @@ func main() {
 	pSendMessageW.Call(hwndLog, wmSetFont, monoFont, 1)
 	pSendMessageW.Call(hwndLog, 0x00C5, 0, 0) // EM_LIMITTEXT: no limit
 
-	layout(884, 561)
+	layout(984, 641)
 	pShowWindow.Call(hwndMain, 5)
 
 	logLine("Shim: %s", dist.dll)
