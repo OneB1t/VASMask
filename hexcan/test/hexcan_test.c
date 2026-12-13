@@ -8,6 +8,11 @@
  *   hexcan_test.exe -switch          only switch the cable into dumb CAN mode (the
  *                                    B0..B6 sequence of PROTOCOL.md) and listen 1 s;
  *                                    sends nothing on the bus. Used by VAS6154Mask64.
+ *   hexcan_test.exe -detect          list every FTDI device and ping each with the
+ *                                    cable's A0/02 frames; one line per device:
+ *                                    DEVICE<TAB>index<TAB>description<TAB>serial<TAB>result
+ *                                    (result "HEX x.yy" for a cable that answered).
+ *                                    Used by the "Detect cable" window of VAS6154Mask64.
  */
 #include <windows.h>
 #include <stdio.h>
@@ -33,6 +38,92 @@ typedef long (__stdcall *tLastError)(char *);
 
 static tLastError lastError;
 
+/* ---- -detect: talks to FTD2XX directly, through the library hexcan.ini names ---- */
+
+typedef struct {
+	ULONG Flags, Type, ID;
+	DWORD LocId;
+	char SerialNumber[16];
+	char Description[64];
+	void *ftHandle;
+} FT_NODE;
+
+static int detect(const char *dir)
+{
+	char ini[MAX_PATH], lib[MAX_PATH];
+	snprintf(ini, MAX_PATH, "%shexcan.ini", dir);
+	GetPrivateProfileStringA("hexcan", "FtdiLibrary", "ftd2xx.dll", lib, sizeof lib, ini);
+	HMODULE ft = LoadLibraryA(lib);
+	if (!ft) {
+		printf("ERROR\tcannot load %s: install the FTDI / cable USB driver (32-bit D2XX)\n", lib);
+		return 1;
+	}
+	typedef ULONG (WINAPI *tCount)(DWORD *);
+	typedef ULONG (WINAPI *tList)(FT_NODE *, DWORD *);
+	typedef ULONG (WINAPI *tOpenIdx)(int, void **);
+	typedef ULONG (WINAPI *tH)(void *);
+	typedef ULONG (WINAPI *tHU)(void *, ULONG);
+	typedef ULONG (WINAPI *tHUU)(void *, ULONG, ULONG);
+	typedef ULONG (WINAPI *tChar)(void *, UCHAR, UCHAR, UCHAR);
+	typedef ULONG (WINAPI *tFlow)(void *, USHORT, UCHAR, UCHAR);
+	typedef ULONG (WINAPI *tIO)(void *, void *, DWORD, DWORD *);
+#define G(t, n) t n = (t)(void *)GetProcAddress(ft, "FT_" #n)
+	G(tCount, CreateDeviceInfoList); G(tList, GetDeviceInfoList); G(tOpenIdx, Open); G(tH, Close);
+	G(tHU, SetBaudRate); G(tChar, SetDataCharacteristics); G(tFlow, SetFlowControl);
+	G(tHUU, SetTimeouts); G(tHU, Purge); G(tIO, Write); G(tIO, Read);
+#undef G
+	if (!CreateDeviceInfoList || !GetDeviceInfoList || !Open || !Close || !SetBaudRate || !SetDataCharacteristics ||
+			!SetFlowControl || !SetTimeouts || !Purge || !Write || !Read) {
+		printf("ERROR\t%s is not an FTDI D2XX library\n", lib);
+		return 1;
+	}
+	DWORD n = 0;
+	CreateDeviceInfoList(&n);
+	if (!n) {
+		printf("ERROR\tno FTDI device found: plug in the cable\n");
+		return 1;
+	}
+	FT_NODE *list = calloc(n, sizeof *list);
+	GetDeviceInfoList(list, &n);
+	for (DWORD i = 0; i < n; i++) {
+		char result[64] = "no answer (not a HEX cable, or no 12 V from the car)";
+		void *h = NULL;
+		if (list[i].Flags & 1) {
+			snprintf(result, sizeof result, "in use by another program (VCDS, ODIS?)");
+		} else if (Open((int)i, &h) != 0) {
+			snprintf(result, sizeof result, "cannot open (in use?)");
+		} else {
+			unsigned char ping[] = {0x53, 0x04, 0xA0, 0xF7}, ver[] = {0x53, 0x04, 0x02, 0x55}, r[64];
+			DWORD w, got = 0;
+			SetTimeouts(h, 300, 300);
+			SetBaudRate(h, 115200);
+			SetDataCharacteristics(h, 8, 0, 0);
+			SetFlowControl(h, 0, 0, 0);
+			Purge(h, 3);
+			Write(h, ping, sizeof ping, &w);
+			Read(h, r, 3, &got);
+			if (got == 3 && r[0] == 0x4D && r[1] >= 3) {
+				if (r[1] > 3)
+					Read(h, r + 3, r[1] - 3, &got);
+				Purge(h, 3);
+				Write(h, ver, sizeof ver, &w);
+				got = 0;
+				Read(h, r, 2, &got);
+				if (got == 2 && r[0] == 0x4D && r[1] >= 6 && r[1] < sizeof r) {
+					Read(h, r + 2, r[1] - 2, &got);
+					snprintf(result, sizeof result, "HEX %d.%02d", r[3], r[4]);
+				} else {
+					snprintf(result, sizeof result, "HEX (answers, firmware unknown)");
+				}
+			}
+			Close(h);
+		}
+		printf("DEVICE\t%lu\t%s\t%s\t%s\n", (unsigned long)i, list[i].Description, list[i].SerialNumber, result);
+	}
+	free(list);
+	return 0;
+}
+
 static int check(const char *what, long r)
 {
 	char e[80] = "";
@@ -45,6 +136,11 @@ static int check(const char *what, long r)
 int main(int argc, char **argv)
 {
 	char path[MAX_PATH];
+	if (argc > 1 && !strcmp(argv[1], "-detect")) {
+		GetModuleFileNameA(NULL, path, MAX_PATH);
+		strrchr(path, '\\')[1] = 0;
+		return detect(path);
+	}
 	int switchOnly = argc > 1 && !strcmp(argv[1], "-switch");
 	unsigned long req = argc > 1 && !switchOnly ? strtoul(argv[1], NULL, 16) : 0x7E0;
 	unsigned long resp = req == 0x710 ? 0x77A : req + 8;

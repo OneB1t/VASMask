@@ -33,9 +33,12 @@ In `VAS6154Mask64.exe`:
 2. **Switch HEX-V2 to dumb mode** switches the cable now (ping, firmware check,
    MCP2515 setup, session start) and reports what it sees on the bus. The driver
    repeats this switch on every connect; the mode is not stored in the cable.
-3. **Run HEX-V2 test** (ignition on) sends TesterPresent to the engine ECU
+3. **Detect cable** lists every FTDI device, pings each with the cable's
+   frames and writes the one you pick into `hexcan.ini`. Use it when the driver
+   does not find your cable: clones report many different USB names and serials.
+4. **Run HEX-V2 test** (ignition on) sends TesterPresent to the engine ECU
    (0x7E0) and shows its replies.
-4. **Install into ODIS + ContiTool**, then **Run test**.
+5. **Install into ODIS + ContiTool**, then **Run test**.
 
 Limits: CAN only, at 500, 250, 125 or 100 kbit/s, standard 11-bit ids on
 receive. Cable firmware 1.96 or newer; it must be on the car (12 V). The battery

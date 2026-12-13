@@ -81,6 +81,7 @@ const (
 	idDumbMode  = 106
 	idHexcanLog = 107
 	idHexcanRun = 108
+	idDetect    = 109
 )
 
 type wndClassEx struct {
@@ -118,6 +119,8 @@ var (
 	rows         [2][]uintptr
 	groups       [2]uintptr
 	hexcanToggle uintptr
+	guiFont      uintptr // buttons and labels
+	guiMono      uintptr // log and device list
 	statusColor  uintptr = 0x606060
 	dist         distFiles
 	exeDir       string
@@ -304,18 +307,19 @@ func doElevated(arg, what string) {
 }
 
 func layout(w, h int32) {
-	const pad, bh = 10, 40      // two text lines: long labels wrap
-	const caption, cols = 20, 4 // group box title height; button columns in both sections
-	if len(rows[0]) == 0 {      // WM_SIZE during CreateWindowEx, before the controls exist
+	const pad, bh = 10, 40 // two text lines: long labels wrap
+	const caption = 20     // group box title height
+	if len(rows[0]) == 0 { // WM_SIZE during CreateWindowEx, before the controls exist
 		return
 	}
-	bw := (w - pad*2 - pad*(cols+1)) / cols
 	y := int32(pad)
 	for r, row := range rows {
 		if len(row) == 0 {
 			continue
 		}
 		gh := int32(caption + bh + pad)
+		cols := int32(len(row)) // each section fills the width
+		bw := (w - pad*2 - pad*(cols+1)) / cols
 		pMoveWindow.Call(groups[r], pad, uintptr(y), uintptr(w-pad*2), uintptr(gh), 1)
 		for i, b := range row {
 			pMoveWindow.Call(b, uintptr(pad*2+int32(i)*(bw+pad)), uintptr(y+caption), uintptr(bw), bh, 1)
@@ -353,6 +357,8 @@ func wndProc(hwnd uintptr, m uint32, wp, lp uintptr) uintptr {
 			doDumbMode()
 		case idHexcanRun:
 			doHexcanTest()
+		case idDetect:
+			showDetect()
 		case idHexcanLog:
 			exec.Command("notepad.exe", filepath.Join(exeDir, "hexcan", "hexcan.log")).Start()
 		case idHexcan:
@@ -437,6 +443,7 @@ func main() {
 	uiFont, _, _ := pCreateFontW.Call(^uintptr(13), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(u16("Segoe UI"))))
 	boldFont, _, _ := pCreateFontW.Call(^uintptr(19), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(u16("Segoe UI"))))
 	monoFont, _, _ := pCreateFontW.Call(^uintptr(14), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(u16("Consolas"))))
+	guiFont, guiMono = uiFont, monoFont
 
 	control := func(text string, style, id uintptr) uintptr {
 		h, _, _ := pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("BUTTON"))),
@@ -451,7 +458,7 @@ func main() {
 	groups[0] = control("VAS5054A", bsGroupBox|wsClipSiblings, 0)
 	if hexcanAvailable() {
 		hexcanToggle = button(hexcanLabel(), idHexcan)
-		rows[1] = []uintptr{button("Run HEX-V2 test", idHexcanRun), hexcanToggle,
+		rows[1] = []uintptr{button("Run HEX-V2 test", idHexcanRun), hexcanToggle, button("Detect cable", idDetect),
 			button("Switch HEX-V2 to dumb mode", idDumbMode), button("Open HEX-V2 log", idHexcanLog)}
 		groups[1] = control("HEX-V2 cable as VAS6154: register it here, then use Install and Run test above",
 			bsGroupBox|wsClipSiblings, 0)
