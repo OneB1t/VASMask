@@ -80,6 +80,7 @@ const (
 	idHexcan    = 105
 	idDumbMode  = 106
 	idHexcanLog = 107
+	idHexcanRun = 108
 )
 
 type wndClassEx struct {
@@ -149,27 +150,45 @@ func enableButtons(on bool) {
 	}
 }
 
-// doDumbMode switches the HEX-V2 cable into dumb CAN mode now through the
-// driver's test tool (32-bit, the GUI is 64-bit) and shows its output.
-func doDumbMode() {
+// doHexcanTool runs the driver's test tool (32-bit, the GUI is 64-bit) with
+// arg ("" = full test, "-switch" = dumb mode only) and shows its output.
+func doHexcanTool(arg, title, working, ok, failed string) {
 	if !busy.TryLock() {
 		return
 	}
 	enableButtons(false)
 	go func() {
 		defer func() { enableButtons(true); busy.Unlock() }()
-		setStatus("Switching the HEX-V2 cable to dumb mode...", 0x606060)
-		logLine("---- HEX-V2 dumb mode (close VCDS and ODIS first) ----")
-		out, err := runHexcanTool("-switch")
+		setStatus(working, 0x606060)
+		logLine("---- %s (close VCDS and ODIS first) ----", title)
+		var args []string
+		if arg != "" {
+			args = append(args, arg)
+		}
+		out, err := runHexcanTool(args...)
 		for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
 			logLine("%s", strings.TrimRight(l, "\r"))
 		}
+		logLine("---- %s end ----", title)
 		if err != nil {
-			setStatus("FAILED - HEX-V2 not switched: "+err.Error()+" (see log)", 0x2020C0)
+			setStatus("FAILED - "+failed+" (see log)", 0x2020C0)
 			return
 		}
-		setStatus("HEX-V2 is in dumb CAN mode. The driver repeats this switch on every connect.", 0x208020)
+		setStatus(ok, 0x208020)
 	}()
+}
+
+func doDumbMode() {
+	doHexcanTool("-switch", "HEX-V2 dumb mode", "Switching the HEX-V2 cable to dumb mode...",
+		"HEX-V2 is in dumb CAN mode. The driver repeats this switch on every connect.",
+		"HEX-V2 not switched to dumb mode")
+}
+
+// doHexcanTest: open, dumb mode, TesterPresent to the engine ECU (0x7E0) ten times.
+func doHexcanTest() {
+	doHexcanTool("", "HEX-V2 test", "Testing the HEX-V2 cable (TesterPresent to the engine ECU, ignition on)...",
+		"WORKS - the HEX-V2 sends and receives CAN frames; the engine ECU answered.",
+		"no answer from the engine ECU; is the ignition on and the cable plugged in?")
 }
 
 // hexcanLabel is the text of the HEX-V2 button for the current registration.
@@ -332,6 +351,8 @@ func wndProc(hwnd uintptr, m uint32, wp, lp uintptr) uintptr {
 			exec.Command("notepad.exe", filepath.Join(exeDir, "vas6154shim.log")).Start()
 		case idDumbMode:
 			doDumbMode()
+		case idHexcanRun:
+			doHexcanTest()
 		case idHexcanLog:
 			exec.Command("notepad.exe", filepath.Join(exeDir, "hexcan", "hexcan.log")).Start()
 		case idHexcan:
@@ -430,13 +451,17 @@ func main() {
 	groups[0] = control("VAS5054A", bsGroupBox|wsClipSiblings, 0)
 	if hexcanAvailable() {
 		hexcanToggle = button(hexcanLabel(), idHexcan)
-		rows[1] = []uintptr{hexcanToggle, button("Switch HEX-V2 to dumb mode", idDumbMode),
-			button("Open HEX-V2 log", idHexcanLog)}
+		rows[1] = []uintptr{hexcanToggle, button("Run HEX-V2 test", idHexcanRun),
+			button("Switch HEX-V2 to dumb mode", idDumbMode), button("Open HEX-V2 log", idHexcanLog)}
 		groups[1] = control("HEX-V2 cable as VAS6154: register it here, then use Install and Run test above",
 			bsGroupBox|wsClipSiblings, 0)
 	}
+	hint := "Plug in the VAS5054A, close ODIS, then press \"Run test\"."
+	if hexcanAvailable() {
+		hint = "Plug in the VAS5054A/HEX-V2, close ODIS, then press \"Run test\"."
+	}
 	hwndStatus, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))),
-		uintptr(unsafe.Pointer(u16("Plug in the VAS5054A, close ODIS, then press \"Run test\"."))),
+		uintptr(unsafe.Pointer(u16(hint))),
 		wsChild|wsVisible, 0, 0, 0, 0, hwndMain, 0, hInst, 0)
 	pSendMessageW.Call(hwndStatus, wmSetFont, boldFont, 1)
 	hwndLog, _, _ = pCreateWindowExW.Call(0x200, uintptr(unsafe.Pointer(u16("EDIT"))), 0,

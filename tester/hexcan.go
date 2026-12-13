@@ -33,9 +33,9 @@ func hexcanAvailable() bool {
 	return err == nil
 }
 
-// runHexcanTool runs hexcan\hexcan_test.exe with arg and returns its output.
-func runHexcanTool(arg string) (string, error) {
-	cmd := exec.Command(filepath.Join(exeDir, "hexcan", "hexcan_test.exe"), arg)
+// runHexcanTool runs hexcan\hexcan_test.exe with args and returns its output.
+func runHexcanTool(args ...string) (string, error) {
+	cmd := exec.Command(filepath.Join(exeDir, "hexcan", "hexcan_test.exe"), args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
 	out, err := cmd.CombinedOutput()
 	return string(out), err
