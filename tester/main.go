@@ -451,7 +451,7 @@ func main() {
 	groups[0] = control("VAS5054A", bsGroupBox|wsClipSiblings, 0)
 	if hexcanAvailable() {
 		hexcanToggle = button(hexcanLabel(), idHexcan)
-		rows[1] = []uintptr{hexcanToggle, button("Run HEX-V2 test", idHexcanRun),
+		rows[1] = []uintptr{button("Run HEX-V2 test", idHexcanRun), hexcanToggle,
 			button("Switch HEX-V2 to dumb mode", idDumbMode), button("Open HEX-V2 log", idHexcanLog)}
 		groups[1] = control("HEX-V2 cable as VAS6154: register it here, then use Install and Run test above",
 			bsGroupBox|wsClipSiblings, 0)
