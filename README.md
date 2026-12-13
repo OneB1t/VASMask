@@ -16,6 +16,35 @@ and resource ids.
 against the connected interface, installs it into the D-PDU API root file and
 restores the original state.
 
+## HEX-CAN cable as VAS6154 (64-bit)
+
+A HEX-USB+CAN cable can stand in for the VAS5054A on the 64-bit path.
+`hexcan\VASMask_HEXCAN.dll` is a J2534 (04.04, raw CAN) driver that runs the
+cable in "dumb" CAN mode. The cable protocol is
+in [hexcan/PROTOCOL.md](hexcan/PROTOCOL.md). The VW D-PDU API lists the driver as
+a J2534 module and runs ISO-TP, TP2.0 and TP1.6 over it itself. The shim reports
+it as a VAS6154A, because `MatchName=VAS5054|HEX-CAN`.
+
+In `VAS6154Mask64.exe`:
+
+1. **Use HEX-CAN cable** registers the driver under
+   `HKLM\SOFTWARE\WOW6432Node\PassThruSupport.04.04\VASMask HEX-CAN` and adds
+   `HEX-CAN` to `MatchName`.
+2. **Switch HEX-CAN to dumb mode** switches the cable now (ping, firmware check,
+   MCP2515 setup, session start) and reports what it sees on the bus. The driver
+   repeats this switch on every connect; the mode is not stored in the cable.
+3. **Install into ODIS + ContiTool**, then **Run test**.
+
+Limits: CAN only, at 500, 250, 125 or 100 kbit/s, standard 11-bit ids on
+receive. Cable firmware 1.96 or newer; it must be on the car (12 V). The battery
+voltage is not measured (`BatteryVoltage` in `hexcan.ini`, default 12 V). It needs
+FTDI's `ftd2xx.dll`, which the FTDI/Ross-Tech USB driver installs. Close VCDS
+first: only one program can open the cable at a time.
+
+`hexcan\hexcan_test.exe` checks the cable on its own: it sends TesterPresent to
+0x7E0 (`hexcan_test 710` for the gateway) and prints the replies. The driver
+writes `hexcan.log` next to itself (`Log=2` also logs every CAN frame).
+
 ## Requirements
 
 - Windows; a VAS5054A with its Softing D-PDU API (32-bit) or the VW D-PDU API (64-bit) installed
@@ -66,7 +95,7 @@ from the user's own installation.
 
 You need your own licensed copies of the D-PDU APIs and diagnostic software
 you use this with. You are responsible for making sure your use complies with
-their license terms. VAS, VAS5054A, VAS6154 and ODIS are names and trademarks
+their license terms. VAS, VAS5054A, VAS6154, ODIS, Ross-Tech, VCDS and HEX-USB+CAN are names and trademarks
 of their respective owners, used here only to describe compatibility. This
 project is not affiliated with or endorsed by them.
 

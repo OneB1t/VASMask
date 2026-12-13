@@ -20,6 +20,17 @@ Run $zig @('cc', '-target', 'x86_64-windows-gnu', '-O2', '-shared', '-Wall',
 	'-o', 'dist\x64\PDUAPI_VAS6154_Shim.dll', 'shim\shim.c', 'build\shim64.def', 'shim\shim64.rc')
 Remove-Item dist\*.lib, dist\*.pdb, dist\x64\*.lib, dist\x64\*.pdb -ErrorAction SilentlyContinue
 
+# HEX-CAN J2534 driver (32-bit: the VW D-PDU API loads J2534 drivers in its
+# 32-bit protocol layer) for the 64-bit VW D-PDU API path.
+New-Item -ItemType Directory -Force dist\x64\hexcan | Out-Null
+Run $zig @('cc', '-target', 'x86-windows-gnu', '-O2', '-shared', '-Wall',
+	'-o', 'dist\x64\hexcan\VASMask_HEXCAN.dll', 'hexcan\hexcan_j2534.c', 'hexcan\hexcan.def')
+Run $zig @('cc', '-target', 'x86-windows-gnu', '-O2', '-Wall',
+	'-o', 'dist\x64\hexcan\hexcan_test.exe', 'hexcan\test\hexcan_test.c')
+Remove-Item dist\x64\hexcan\*.lib, dist\x64\hexcan\*.pdb -ErrorAction SilentlyContinue
+Copy-Item hexcan\PROTOCOL.md dist\x64\hexcan\
+if (-not (Test-Path dist\x64\hexcan\hexcan.ini)) { Copy-Item hexcan\hexcan.ini dist\x64\hexcan\ }
+
 if (-not (Test-Path dist\vas6154shim.ini)) { Copy-Item shim\vas6154shim.ini dist\ }
 if (-not (Test-Path dist\x64\vas6154shim.ini)) { Copy-Item shim\vas6154shim64.ini dist\x64\vas6154shim.ini }
 

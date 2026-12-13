@@ -15,6 +15,17 @@ sed -e 's/ = .*//' shim/shim.def > build/shim64.def
 	-o dist/x64/PDUAPI_VAS6154_Shim.dll shim/shim.c build/shim64.def shim/shim64.rc
 rm -f dist/*.lib dist/*.pdb dist/x64/*.lib dist/x64/*.pdb
 
+# HEX-CAN J2534 driver (32-bit: the VW D-PDU API loads J2534 drivers in its
+# 32-bit protocol layer) for the 64-bit VW D-PDU API path.
+mkdir -p dist/x64/hexcan
+"$ZIG" cc -target x86-windows-gnu -O2 -shared -Wall \
+	-o dist/x64/hexcan/VASMask_HEXCAN.dll hexcan/hexcan_j2534.c hexcan/hexcan.def
+"$ZIG" cc -target x86-windows-gnu -O2 -Wall \
+	-o dist/x64/hexcan/hexcan_test.exe hexcan/test/hexcan_test.c
+rm -f dist/x64/hexcan/*.lib dist/x64/hexcan/*.pdb
+cp hexcan/PROTOCOL.md dist/x64/hexcan/
+[ -f dist/x64/hexcan/hexcan.ini ] || cp hexcan/hexcan.ini dist/x64/hexcan/
+
 [ -f dist/vas6154shim.ini ] || cp shim/vas6154shim.ini dist/
 [ -f dist/x64/vas6154shim.ini ] || cp shim/vas6154shim64.ini dist/x64/vas6154shim.ini
 

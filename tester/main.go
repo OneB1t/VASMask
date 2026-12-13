@@ -74,6 +74,8 @@ const (
 	idInstall   = 102
 	idUninstall = 103
 	idOpenLog   = 104
+	idHexcan    = 105
+	idDumbMode  = 106
 )
 
 type wndClassEx struct {
@@ -107,7 +109,7 @@ type shellExecuteInfo struct {
 
 var (
 	hwndMain, hwndStatus, hwndLog uintptr
-	buttons                       [4]uintptr
+	buttons                       []uintptr
 	statusColor                   uintptr = 0x606060
 	dist                          distFiles
 	exeDir                        string
@@ -138,7 +140,58 @@ func enableButtons(on bool) {
 	}
 }
 
+// hexcanLabel is the text of the HEX-CAN button for the current registration.
+// buttonID: Test, Install, Restore, Log, then on 64-bit "dumb mode" and the
+// HEX-CAN register toggle, which stays the last button.
+func buttonID(i, n int) int {
+	if n > 4 && i == n-1 {
+		return idHexcan
+	}
+	if i == 4 {
+		return idDumbMode
+	}
+	return idTest + i
+}
+
+// doDumbMode switches the HEX-CAN cable into dumb CAN mode now through the
+// driver's test tool (32-bit, the GUI is 64-bit) and shows its output.
+func doDumbMode() {
+	if !busy.TryLock() {
+		return
+	}
+	enableButtons(false)
+	go func() {
+		defer func() { enableButtons(true); busy.Unlock() }()
+		setStatus("Switching the HEX-CAN cable to dumb mode...", 0x606060)
+		logLine("---- HEX-CAN dumb mode (close VCDS and ODIS first) ----")
+		out, err := runHexcanTool("-switch")
+		for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+			logLine("%s", strings.TrimRight(l, "\r"))
+		}
+		if err != nil {
+			setStatus("FAILED - HEX-CAN not switched: "+err.Error()+" (see log)", 0x2020C0)
+			return
+		}
+		setStatus("HEX-CAN is in dumb CAN mode. The driver repeats this switch on every connect.", 0x208020)
+	}()
+}
+
+func hexcanLabel() string {
+	if hexcanRegistered() != "" {
+		return "Remove HEX-CAN cable"
+	}
+	return "Use HEX-CAN cable"
+}
+
 func refreshInstallState() {
+	if hexcanAvailable() {
+		if lib := hexcanRegistered(); lib != "" {
+			logLine("HEX-CAN: J2534 driver registered (%s); the shim shows it as VAS6154A.", lib)
+		} else {
+			logLine("HEX-CAN: J2534 driver not registered. \"Use HEX-CAN cable\" lets a HEX-USB+CAN act as the VAS6154.")
+		}
+		pSetWindowTextW.Call(buttons[len(buttons)-1], uintptr(unsafe.Pointer(u16(hexcanLabel()))))
+	}
 	on := installedAPIs()
 	for _, api := range plat.apis {
 		if slices.Contains(on, api) {
@@ -224,7 +277,9 @@ func doElevated(arg, what string) {
 			return
 		}
 		refreshInstallState()
-		if arg == "-install" && len(installedAPIs()) > 0 {
+		if arg == "-hexcan-register" && hexcanRegistered() != "" {
+			setStatus("HEX-CAN cable registered as J2534 device. Install into ODIS too, then press \"Run test\".", 0x208020)
+		} else if arg == "-install" && len(installedAPIs()) > 0 {
 			setStatus("Installed. In ODIS select the diagnostic interface VAS6154, then restart ODIS.", 0x208020)
 		} else if arg == "-uninstall" && len(installedAPIs()) == 0 {
 			setStatus("Original "+plat.original+" entries restored.", 0x606060)
@@ -234,7 +289,8 @@ func doElevated(arg, what string) {
 
 func layout(w, h int32) {
 	const pad, bh = 10, 30
-	bw := (w - pad*5) / 4
+	n := int32(len(buttons))
+	bw := (w - pad*(n+1)) / n
 	for i, b := range buttons {
 		pMoveWindow.Call(b, uintptr(pad+int32(i)*(bw+pad)), pad, uintptr(bw), bh, 1)
 	}
@@ -265,6 +321,14 @@ func wndProc(hwnd uintptr, m uint32, wp, lp uintptr) uintptr {
 			doElevated("-uninstall", "Restoring original")
 		case idOpenLog:
 			exec.Command("notepad.exe", filepath.Join(exeDir, "vas6154shim.log")).Start()
+		case idDumbMode:
+			doDumbMode()
+		case idHexcan:
+			if hexcanRegistered() != "" {
+				doElevated("-hexcan-unregister", "Removing the HEX-CAN J2534 driver")
+			} else {
+				doElevated("-hexcan-register", "Registering the HEX-CAN J2534 driver")
+			}
 		}
 		return 0
 	case wmDestroy:
@@ -292,6 +356,10 @@ func main() {
 			err = install(dist)
 		case "-uninstall":
 			err = uninstall(dist)
+		case "-hexcan-register":
+			err = enableHexcan(exeDir, dist)
+		case "-hexcan-unregister":
+			err = unregisterHexcan()
 		case "-selftest": // headless test, log written to the file given as next argument
 			var out []string
 			log := func(f string, a ...any) { out = append(out, fmt.Sprintf(f, a...)) }
@@ -335,9 +403,13 @@ func main() {
 	monoFont, _, _ := pCreateFontW.Call(^uintptr(14), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(u16("Consolas"))))
 
 	labels := []string{"Run test", "Install into " + plat.users, "Restore original", "Open shim log"}
+	if hexcanAvailable() {
+		labels = append(labels, "Switch HEX-CAN to dumb mode", hexcanLabel())
+	}
+	buttons = make([]uintptr, len(labels))
 	for i, l := range labels {
 		buttons[i], _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("BUTTON"))),
-			uintptr(unsafe.Pointer(u16(l))), wsChild|wsVisible, 0, 0, 0, 0, hwndMain, uintptr(idTest+i), hInst, 0)
+			uintptr(unsafe.Pointer(u16(l))), wsChild|wsVisible, 0, 0, 0, 0, hwndMain, uintptr(buttonID(i, len(labels))), hInst, 0)
 		pSendMessageW.Call(buttons[i], wmSetFont, uiFont, 1)
 	}
 	hwndStatus, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))),

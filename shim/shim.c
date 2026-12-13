@@ -210,6 +210,23 @@ static int identityMasked(UNUM32 hMod)
 	return !cfgFromType || isMasked(hMod);
 }
 
+/* MatchName is a '|' separated list: the module is masked when its name
+ * contains any entry (e.g. "VAS5054|HEX-CAN"). */
+static int nameMatches(const char *name)
+{
+	const char *p = cfgMatch;
+	while (*p) {
+		const char *bar = strchr(p, '|');
+		size_t n = bar ? (size_t)(bar - p) : strlen(p);
+		char part[64];
+		snprintf(part, sizeof part, "%.*s", (int)n, p);
+		if (part[0] && strstr(name, part))
+			return 1;
+		p += n + (bar ? 1 : 0);
+	}
+	return 0;
+}
+
 static UNUM32 rscToReal(UNUM32 id)
 {
 	for (int i = 0; i < numRsc; i++)
@@ -334,7 +351,7 @@ static void maskModules(PDU_MODULE_ITEM **list)
 		PDU_MODULE_DATA *m = &in->pModuleData[i];
 		const char *name = m->pVendorModuleName ? m->pVendorModuleName : "";
 		PDU_MODULE_DATA *d = &md[out->NumEntries];
-		if (m->ModuleTypeId != cfgFromType || !cfgMatch[0] || !strstr(name, cfgMatch)) {
+		if (m->ModuleTypeId != cfgFromType || !nameMatches(name)) {
 			*d = *m;
 			out->NumEntries++;
 			logf("  module[%lu] type=%lu hMod=%lu status=0x%lX name '%s'", (unsigned long)i,
