@@ -53,6 +53,43 @@ first: only one program can open the cable at a time.
 0x7E0 (`hexcan_test 710` for the gateway) and prints the replies. The driver
 writes `hexcan.log` next to itself (`Log=2` also logs every CAN frame).
 
+## Settings and version overrides
+
+**Settings / version overrides** in `VAS6154Mask.exe` / `VAS6154Mask64.exe` edits every
+key of `vas6154shim.ini` (and of `hexcan\hexcan.ini` when the HEX-V2 driver is shipped).
+Click a field to see what it does. Empty means the default. Restart ODIS/ContiTool after **Save**.
+
+`PDUGetVersion` passes the real VCI's data through. These keys replace single fields:
+
+| Key | Field | Format |
+|---|---|---|
+| `HwName`, `FwName`, `VendorName`, `PDUApiSwName` | strings | text |
+| `MVCIPart1Version`, `MVCIPart2Version` | ISO 22900-1/-2 standard versions | `a.b.c[.d]` (packed one byte per part from the top: `31.1.0` = `0x1F010000`) or a number |
+| `HwVersion`, `FwVersion`, `PDUApiSwVersion` | versions | as above |
+| `HwSerialNumber`, `HwDate`, `FwDate`, `PDUApiSwDate`, `HwInterface` | numbers | decimal or `0x` hex |
+
+The shim log (`Log=1`) shows the real and the masked values of every field. The file
+version of the 64-bit shim DLL (31.1, for ContiTool) is set at build time in `shim/shim64.rc`.
+
+## Scan all cables
+
+**Scan all cables** writes an inventory to the log:
+
+1. J2534 drivers registered under `PassThruSupport.04.04` (32- and 64-bit view): DLL
+   bitness, protocols, whether `MatchName` makes the shim show it as a VAS6154A. Each one
+   is opened once (`PassThruOpen` + `PassThruReadVersion`) in a helper process of the DLL's
+   bitness (`x86\VAS6154Mask.exe` for 32-bit drivers), so a bad driver cannot crash the GUI.
+2. USB diagnostic adapters and USB-serial chips (FTDI, CH340/CH341/CH9102, CP210x,
+   PL2303, Tactrix OpenPort, Ross-Tech, VAS5054A/VAS6154, OBDLink, TEXA...), by VID:PID and
+   by the names the devices report.
+3. FTDI devices pinged with the HEX protocol: Ross-Tech model (HEX-V2, HEX-USB+CAN, HEX-NET,
+   KII-USB, Micro-CAN, clones), firmware and whether the HEX-V2 driver can use it.
+4. COM ports: USB serial ports are probed for an ELM327/OBDLink (`ATZ`, `ATI`, `AT@1`,
+   `STI` at 38400/115200/9600 baud). Bluetooth and built-in ports are listed, not opened.
+
+Only HEX cables can be driven by the HEX-V2 driver, and J2534 interfaces by the VW
+D-PDU API. Everything else is only reported. `VAS6154Mask64.exe -scan report.txt` runs the scan without the GUI.
+
 ## Requirements
 
 - Windows; a VAS5054A with its Softing D-PDU API (32-bit) or the VW D-PDU API (64-bit) installed

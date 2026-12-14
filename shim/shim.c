@@ -18,6 +18,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdarg.h>
+#include <stddef.h>
+#include <stdlib.h>
 #include "pdu_api.h"
 
 #undef UnlockResource /* winbase.h macro clashes with the PDU API name */
@@ -94,8 +96,29 @@ static FILE *logFile;
 static char cfgIni[MAX_PATH], cfgSection[MAX_PATH];
 static char cfgTarget[MAX_PATH];
 static char cfgFrom[64], cfgTo[64];
-static char cfgVendor[64], cfgSwName[64], cfgHwName[64];
+static char cfgVendor[64], cfgSwName[64], cfgHwName[64], cfgFwName[64];
 static UNUM32 cfgTypeId; /* only modules of this MDF module type are masked; 0 = all */
+
+/* Optional overrides of the numeric PDUGetVersion fields; unset = keep the real value. */
+static struct {
+	const char *key;
+	size_t offset;
+	int dotted; /* version: "a.b.c[.d]" is packed a<<24 | b<<16 | c<<8 | d */
+	int set;
+	UNUM32 value;
+} numOverrides[] = {
+	{"MVCIPart1Version", offsetof(PDU_VERSION_DATA, MVCI_Part1StandardVersion), 1},
+	{"MVCIPart2Version", offsetof(PDU_VERSION_DATA, MVCI_Part2StandardVersion), 1},
+	{"HwSerialNumber", offsetof(PDU_VERSION_DATA, HwSerialNumber), 0},
+	{"HwVersion", offsetof(PDU_VERSION_DATA, HwVersion), 1},
+	{"HwDate", offsetof(PDU_VERSION_DATA, HwDate), 0},
+	{"HwInterface", offsetof(PDU_VERSION_DATA, HwInterface), 0},
+	{"FwVersion", offsetof(PDU_VERSION_DATA, FwVersion), 1},
+	{"FwDate", offsetof(PDU_VERSION_DATA, FwDate), 0},
+	{"PDUApiSwVersion", offsetof(PDU_VERSION_DATA, PDUApiSwVersion), 1},
+	{"PDUApiSwDate", offsetof(PDU_VERSION_DATA, PDUApiSwDate), 0},
+};
+#define NUM_OVERRIDES (sizeof numOverrides / sizeof numOverrides[0])
 
 /*
  * Type mask (64-bit VW D-PDU API): a module of type cfgFromType whose vendor
@@ -289,6 +312,54 @@ static UNUM32 cfgInt(const char *key, int def)
 	return GetPrivateProfileIntA(cfgSection, key, GetPrivateProfileIntA("shim", key, def, cfgIni), cfgIni);
 }
 
+/* Number of an override: "" = unset; decimal or 0x hex; with dotted, "a.b.c[.d]"
+ * is packed one byte per part from the top (31.1.0 = 0x1F010000). */
+static int parseNum(const char *s, int dotted, UNUM32 *out)
+{
+	while (*s == ' ')
+		s++;
+	if (!*s)
+		return 0;
+	if (dotted && strchr(s, '.')) {
+		UNUM32 v = 0;
+		int shift = 24;
+		const char *p = s;
+		for (; *p && shift >= 0; shift -= 8) {
+			char *end;
+			unsigned long part = strtoul(p, &end, 10);
+			if (end == p || part > 255)
+				return 0;
+			v |= (UNUM32)part << shift;
+			p = *end == '.' ? end + 1 : end;
+			if (*end != '.')
+				break;
+		}
+		if (*p) /* more than four parts, or junk after a number */
+			return 0;
+		*out = v;
+		return 1;
+	}
+	char *end;
+	unsigned long v = strtoul(s, &end, 0);
+	if (end == s)
+		return 0;
+	*out = (UNUM32)v;
+	return 1;
+}
+
+static void loadNumOverrides(void)
+{
+	char tmp[64];
+	for (size_t i = 0; i < NUM_OVERRIDES; i++) {
+		cfgStr(numOverrides[i].key, "", tmp, sizeof tmp);
+		numOverrides[i].set = parseNum(tmp, numOverrides[i].dotted, &numOverrides[i].value);
+		if (numOverrides[i].set)
+			logf("override %s = 0x%08lX", numOverrides[i].key, (unsigned long)numOverrides[i].value);
+		else if (tmp[0])
+			logf("override %s = '%s' ignored: not a number", numOverrides[i].key, tmp);
+	}
+}
+
 static void loadMap(const char *path)
 {
 	static char buf[64 * 1024];
@@ -429,6 +500,7 @@ static BOOL CALLBACK init(PINIT_ONCE once, PVOID param, PVOID *ctx)
 	cfgStr("VendorName", "", cfgVendor, sizeof cfgVendor);
 	cfgStr("PDUApiSwName", "", cfgSwName, sizeof cfgSwName);
 	cfgStr("HwName", "", cfgHwName, sizeof cfgHwName);
+	cfgStr("FwName", "", cfgFwName, sizeof cfgFwName);
 	cfgTypeId = cfgInt("MaskModuleTypeId", 531);
 	cfgFromType = cfgInt("FromTypeId", 0);
 	cfgToType = cfgInt("ToTypeId", 0);
@@ -444,6 +516,7 @@ static BOOL CALLBACK init(PINIT_ONCE once, PVOID param, PVOID *ctx)
 			snprintf(logPath, MAX_PATH, "%s\\vas6154shim.log", dir);
 		logFile = fopen(logPath, "a");
 	}
+	loadNumOverrides();
 	logf("==== VAS6154 shim loaded (%d-bit), pid %lu, %s, target %s, mask '%s' -> '%s'",
 		(int)sizeof(void *) * 8, GetCurrentProcessId(), cfgSection, cfgTarget, cfgFrom, cfgTo);
 	if (cfgFromType) {
@@ -532,9 +605,12 @@ T_PDU_ERROR API PDUGetVersion(UNUM32 hMod, PDU_VERSION_DATA *v)
 	ENSURE(GetVersion)
 	T_PDU_ERROR e = real.GetVersion(hMod, v);
 	if (e == PDU_STATUS_NOERROR && v && identityMasked(hMod)) {
-		logf("PDUGetVersion(hMod=%lu) real: hw='%s' fw='%s' vendor='%s' sw='%s' serial=%lu",
+		logf("PDUGetVersion(hMod=%lu) real: hw='%s' fw='%s' vendor='%s' sw='%s' serial=%lu "
+			"part1=0x%08lX part2=0x%08lX hwVer=0x%08lX fwVer=0x%08lX swVer=0x%08lX",
 			(unsigned long)hMod, v->HwName, v->FwName, v->VendorName, v->PDUApiSwName,
-			(unsigned long)v->HwSerialNumber);
+			(unsigned long)v->HwSerialNumber, (unsigned long)v->MVCI_Part1StandardVersion,
+			(unsigned long)v->MVCI_Part2StandardVersion, (unsigned long)v->HwVersion,
+			(unsigned long)v->FwVersion, (unsigned long)v->PDUApiSwVersion);
 		maskBuf(v->HwName, sizeof v->HwName);
 		if (cfgHwName[0])
 			snprintf(v->HwName, sizeof v->HwName, "%s", cfgHwName);
@@ -542,7 +618,14 @@ T_PDU_ERROR API PDUGetVersion(UNUM32 hMod, PDU_VERSION_DATA *v)
 			snprintf(v->VendorName, sizeof v->VendorName, "%s", cfgVendor);
 		if (cfgSwName[0])
 			snprintf(v->PDUApiSwName, sizeof v->PDUApiSwName, "%s", cfgSwName);
-		logf("  masked: hw='%s' vendor='%s' sw='%s'", v->HwName, v->VendorName, v->PDUApiSwName);
+		if (cfgFwName[0])
+			snprintf(v->FwName, sizeof v->FwName, "%s", cfgFwName);
+		for (size_t i = 0; i < NUM_OVERRIDES; i++)
+			if (numOverrides[i].set)
+				*(UNUM32 *)((char *)v + numOverrides[i].offset) = numOverrides[i].value;
+		logf("  masked: hw='%s' fw='%s' vendor='%s' sw='%s' fwVer=0x%08lX hwVer=0x%08lX swVer=0x%08lX serial=%lu",
+			v->HwName, v->FwName, v->VendorName, v->PDUApiSwName, (unsigned long)v->FwVersion,
+			(unsigned long)v->HwVersion, (unsigned long)v->PDUApiSwVersion, (unsigned long)v->HwSerialNumber);
 	} else {
 		logf("PDUGetVersion(hMod=%lu) = 0x%lX", (unsigned long)hMod, (unsigned long)e);
 	}

@@ -11,6 +11,7 @@
  *   hexcan_test.exe -detect          list every FTDI device and ping each with the
  *                                    cable's A0/02 frames; one line per device:
  *                                    DEVICE<TAB>index<TAB>description<TAB>serial<TAB>result
+ *                                    <TAB>ftdi-type<TAB>vid:pid<TAB>version reply (hex)
  *                                    (result "HEX x.yy" for a cable that answered).
  *                                    Used by the "Detect cable" window of VAS6154Mask64.
  */
@@ -87,6 +88,7 @@ static int detect(const char *dir)
 	GetDeviceInfoList(list, &n);
 	for (DWORD i = 0; i < n; i++) {
 		char result[64] = "no answer (not a HEX cable, or no 12 V from the car)";
+		char reply[3 * 64 + 1] = "";
 		void *h = NULL;
 		if (list[i].Flags & 1) {
 			snprintf(result, sizeof result, "in use by another program (VCDS, ODIS?)");
@@ -112,13 +114,17 @@ static int detect(const char *dir)
 				if (got == 2 && r[0] == 0x4D && r[1] >= 6 && r[1] < sizeof r) {
 					Read(h, r + 2, r[1] - 2, &got);
 					snprintf(result, sizeof result, "HEX %d.%02d", r[3], r[4]);
+					for (int k = 0; k < r[1] && k < 64; k++)
+						sprintf(reply + 3 * k, "%02X ", r[k]);
 				} else {
 					snprintf(result, sizeof result, "HEX (answers, firmware unknown)");
 				}
 			}
 			Close(h);
 		}
-		printf("DEVICE\t%lu\t%s\t%s\t%s\n", (unsigned long)i, list[i].Description, list[i].SerialNumber, result);
+		printf("DEVICE\t%lu\t%s\t%s\t%s\t%lu\t%04lX:%04lX\t%s\n", (unsigned long)i, list[i].Description,
+			list[i].SerialNumber, result, (unsigned long)list[i].Type, (unsigned long)(list[i].ID >> 16),
+			(unsigned long)(list[i].ID & 0xFFFF), reply);
 	}
 	free(list);
 	return 0;

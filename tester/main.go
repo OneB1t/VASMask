@@ -85,6 +85,8 @@ const (
 	idHexcanLog = 107
 	idHexcanRun = 108
 	idDetect    = 109
+	idSettings  = 110
+	idScan      = 111
 )
 
 type wndClassEx struct {
@@ -181,6 +183,22 @@ func doHexcanTool(arg, title, working, ok, failed string) {
 			return
 		}
 		setStatus(ok, 0x208020)
+	}()
+}
+
+// doScan runs "Scan all cables" (scan.go) into the log.
+func doScan() {
+	if !busy.TryLock() {
+		return
+	}
+	enableButtons(false)
+	go func() {
+		defer func() { enableButtons(true); busy.Unlock() }()
+		setStatus("Scanning J2534 drivers, USB adapters, FTDI cables and COM ports (close ODIS and VCDS first)...", 0x606060)
+		logLine("---- scan all cables ----")
+		summary := runScan(logLine)
+		logLine("---- scan end ----")
+		setStatus("Scan done: "+summary+". Details in the log below.", 0x208020)
 	}()
 }
 
@@ -362,6 +380,10 @@ func wndProc(hwnd uintptr, m uint32, wp, lp uintptr) uintptr {
 			doHexcanTest()
 		case idDetect:
 			showDetect()
+		case idSettings:
+			showSettings()
+		case idScan:
+			doScan()
 		case idHexcanLog:
 			exec.Command("notepad.exe", filepath.Join(exeDir, "hexcan", "hexcan.log")).Start()
 		case idHexcan:
@@ -401,6 +423,19 @@ func main() {
 			err = enableHexcan(exeDir, dist)
 		case "-hexcan-unregister":
 			err = unregisterHexcan()
+		case "-j2534probe": // helper of "Scan all cables": opens one J2534 driver, prints one line
+			if len(os.Args) > 2 {
+				fmt.Println(j2534Probe(os.Args[2]))
+			}
+			return
+		case "-scan": // headless "Scan all cables", report written to the file given as next argument
+			var out []string
+			log := func(f string, a ...any) { out = append(out, fmt.Sprintf(f, a...)) }
+			out = append(out, "SUMMARY "+runScan(log))
+			if len(os.Args) > 2 {
+				os.WriteFile(os.Args[2], []byte(strings.Join(out, "\r\n")+"\r\n"), 0o644)
+			}
+			return
 		case "-selftest": // headless test, log written to the file given as next argument
 			var out []string
 			log := func(f string, a ...any) { out = append(out, fmt.Sprintf(f, a...)) }
@@ -456,7 +491,8 @@ func main() {
 	}
 	button := func(text string, id uintptr) uintptr { return control(text, bsMultiline, id) }
 	rows[0] = []uintptr{button("Run test", idTest), button("Install into "+plat.users, idInstall),
-		button("Restore original", idUninstall), button("Open shim log", idOpenLog)}
+		button("Restore original", idUninstall), button("Open shim log", idOpenLog),
+		button("Settings / version overrides", idSettings), button("Scan all cables", idScan)}
 	// Group boxes after the buttons: lower in the z-order, so they never paint over them.
 	groups[0] = control("VAS5054A", bsGroupBox|wsClipSiblings, 0)
 	if hexcanAvailable() {

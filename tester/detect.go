@@ -34,6 +34,9 @@ const (
 
 type ftdiDevice struct {
 	index, description, serial, result string
+	// From newer hexcan_test builds: FT_DEVICE type number, "VVVV:PPPP" and the
+	// raw reply to the version command (hex), empty when absent.
+	ftdiType, vidPid, reply string
 }
 
 var (
@@ -53,8 +56,12 @@ func parseDetect(out string) (devs []ftdiDevice, errText string) {
 	for _, l := range strings.Split(out, "\n") {
 		f := strings.Split(strings.TrimRight(l, "\r"), "\t")
 		switch {
-		case len(f) == 5 && f[0] == "DEVICE":
-			devs = append(devs, ftdiDevice{f[1], f[2], f[3], f[4]})
+		case len(f) >= 5 && f[0] == "DEVICE":
+			d := ftdiDevice{index: f[1], description: f[2], serial: f[3], result: f[4]}
+			if len(f) >= 8 {
+				d.ftdiType, d.vidPid, d.reply = f[5], f[6], strings.TrimSpace(f[7])
+			}
+			devs = append(devs, d)
 		case len(f) >= 2 && f[0] == "ERROR":
 			errText = f[1]
 		}
