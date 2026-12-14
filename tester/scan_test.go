@@ -133,3 +133,16 @@ func testExe(t *testing.T) string {
 	}
 	return exe
 }
+
+func TestRealDisplay(t *testing.T) {
+	ver := settingField{key: "FwVersion", kind: kVer}
+	if s := realDisplay(ver, "0x1F010000"); s != "31.1.0.0" {
+		t.Errorf("version = %q", s)
+	}
+	if s := realDisplay(settingField{key: "HwDate", kind: kNum}, "0x07E80C0E"); s != "0x07E80C0E" {
+		t.Errorf("date = %q", s)
+	}
+	if s := realDisplay(ver, ""); s != "" {
+		t.Errorf("unknown = %q", s)
+	}
+}

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -30,6 +32,24 @@ type settingColumn struct {
 	title, section string
 	ini            func() string
 	fields         []settingField
+	showReal       bool // a "Real value" column from vas6154real.ini
+}
+
+// realIni is written by the shim on every PDUGetVersion of the masked module:
+// the values the VCI reported, before the overrides.
+func realIni() string { return filepath.Join(filepath.Dir(dist.ini), "vas6154real.ini") }
+
+// realDisplay formats a [real] value of vas6154real.ini for field f.
+func realDisplay(f settingField, raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if f.kind == kVer {
+		if v, ok := parseNum(raw); ok {
+			return fmt.Sprintf("%d.%d.%d.%d", v>>24, v>>16&0xFF, v>>8&0xFF, v&0xFF)
+		}
+	}
+	return raw
 }
 
 func shimColumns() []settingColumn {
@@ -56,7 +76,7 @@ func shimColumns() []settingColumn {
 		settingField{"Log", "1 = write vas6154shim.log next to the DLL.", kBool},
 		settingField{"LogFile", "Other path for the shim log (empty = next to the DLL).", kText},
 	)
-	ver := settingColumn{title: "Shim: PDUGetVersion overrides (empty = real value)", section: "shim", ini: ini,
+	ver := settingColumn{title: "Shim: PDUGetVersion overrides (empty = real value)", section: "shim", ini: ini, showReal: true,
 		fields: []settingField{
 			{"HwName", "Hardware name string, e.g. VAS6154A.", kText},
 			{"FwName", "Firmware name string.", kText},
@@ -163,6 +183,7 @@ var (
 	setWnd, setHint uintptr
 	setCols         []settingColumn
 	setEdits        [][]uintptr
+	setReals        [][]uintptr // 0 where the column has no real value
 	setLoaded       [][]string
 	setClassOK      bool
 )
@@ -175,6 +196,15 @@ func getText(h uintptr) string {
 	return syscall.UTF16ToString(buf)
 }
 
+// realNote says where the real values come from, or how to get them.
+func realNote() string {
+	t := iniGet(realIni(), "real", "Time", "")
+	if t == "" {
+		return "Real values not known yet: press \"Run test\" with the VCI connected (or open it in ODIS), then Reload."
+	}
+	return "Real values as the VCI reported them at " + t + " (" + iniGet(realIni(), "real", "Section", "") + ")."
+}
+
 func loadSettings() {
 	setLoaded = make([][]string, len(setCols))
 	for c, col := range setCols {
@@ -183,8 +213,12 @@ func loadSettings() {
 			v := iniGet(col.ini(), col.section, f.key, "")
 			setLoaded[c][i] = v
 			pSetWindowTextW.Call(setEdits[c][i], uintptr(unsafe.Pointer(u16(v))))
+			if h := setReals[c][i]; h != 0 {
+				pSetWindowTextW.Call(h, uintptr(unsafe.Pointer(u16(realDisplay(f, iniGet(realIni(), "real", f.key, ""))))))
+			}
 		}
 	}
+	setHintText("Click a field for its meaning. Empty = default / real value. " + realNote())
 }
 
 func saveSettings() {
@@ -237,7 +271,6 @@ func setWndProc(hwnd uintptr, m uint32, wp, lp uintptr) uintptr {
 			saveSettings()
 		case id == idSetReload:
 			loadSettings()
-			setHintText("Reloaded from the ini files.")
 		case id == idSetClear:
 			clearVersionOverrides()
 		case id == idSetClose:
@@ -270,14 +303,19 @@ func showSettings() {
 	if setWnd != 0 {
 		return
 	}
-	const pad, rowH, labelW, editW, headH = 10, 26, 130, 210, 24
-	colW := labelW + editW + pad*2
+	const pad, rowH, labelW, editW, realW, headH = 10, 26, 130, 210, 150, 24
 	setCols = shimColumns()
-	maxRows := 0
+	colW := func(c settingColumn) int {
+		if c.showReal {
+			return labelW + editW + pad + realW + pad*2
+		}
+		return labelW + editW + pad*2
+	}
+	maxRows, clientW := 0, pad
 	for _, c := range setCols {
 		maxRows = max(maxRows, len(c.fields))
+		clientW += colW(c)
 	}
-	clientW := pad + len(setCols)*colW
 	hintY := pad + headH + maxRows*rowH + pad
 	btnY := hintY + 44 + pad
 	clientH := btnY + 30 + pad
@@ -305,11 +343,16 @@ func showSettings() {
 		return s
 	}
 	setEdits = make([][]uintptr, len(setCols))
+	setReals = make([][]uintptr, len(setCols))
 	id := idSetField
+	x := pad
 	for c, col := range setCols {
-		x := pad + c*colW
-		static(col.title, x, pad, colW-pad, headH-4, guiFont)
+		static(col.title, x, pad, labelW+editW, headH-4, guiFont)
+		if col.showReal {
+			static("Real value", x+labelW+editW+pad, pad, realW, headH-4, guiFont)
+		}
 		setEdits[c] = make([]uintptr, len(col.fields))
+		setReals[c] = make([]uintptr, len(col.fields))
 		for i, f := range col.fields {
 			y := pad + headH + i*rowH
 			static(f.key, x, y+3, labelW, rowH-6, guiFont)
@@ -318,8 +361,12 @@ func showSettings() {
 				uintptr(x+labelW), uintptr(y), uintptr(editW), uintptr(rowH-4), setWnd, uintptr(id), hInst, 0)
 			pSendMessageW.Call(e, wmSetFont, guiMono, 1)
 			setEdits[c][i] = e
+			if col.showReal {
+				setReals[c][i] = static("", x+labelW+editW+pad, y+3, realW, rowH-6, guiMono)
+			}
 			id++
 		}
+		x += colW(col)
 	}
 	setHint = static("Click a field for its meaning. Empty = default / real value.", pad, hintY, clientW-pad*2, 44, guiFont)
 	for i, l := range []string{"Save", "Reload", "Clear version overrides", "Close"} {

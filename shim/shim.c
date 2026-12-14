@@ -93,7 +93,7 @@ static INIT_ONCE initOnce = INIT_ONCE_STATIC_INIT;
 static CRITICAL_SECTION logLock;
 static FILE *logFile;
 
-static char cfgIni[MAX_PATH], cfgSection[MAX_PATH];
+static char cfgIni[MAX_PATH], cfgSection[MAX_PATH], realIni[MAX_PATH];
 static char cfgTarget[MAX_PATH];
 static char cfgFrom[64], cfgTo[64];
 static char cfgVendor[64], cfgSwName[64], cfgHwName[64], cfgFwName[64];
@@ -487,6 +487,7 @@ static BOOL CALLBACK init(PINIT_ONCE once, PVOID param, PVOID *ctx)
 	if (slash)
 		*slash = 0;
 	snprintf(cfgIni, MAX_PATH, "%s\\vas6154shim.ini", dir);
+	snprintf(realIni, MAX_PATH, "%s\\vas6154real.ini", dir);
 	snprintf(cfgSection, MAX_PATH, "%s", slash ? slash + 1 : dir);
 	char *dot = strrchr(cfgSection, '.');
 	if (dot)
@@ -600,6 +601,38 @@ T_PDU_ERROR API PDUGetModuleIds(PDU_MODULE_ITEM **list)
 	return e;
 }
 
+/* The real PDUGetVersion data of the masked module, before any override, for
+ * the "Real value" column of the VAS6154Mask settings window: [real] of
+ * vas6154real.ini next to the DLL, rewritten on every call. */
+static void saveReal(UNUM32 hMod, const PDU_VERSION_DATA *v)
+{
+	char b[96];
+	SYSTEMTIME t;
+	GetLocalTime(&t);
+#define PUTS(k, val) WritePrivateProfileStringA("real", k, val, realIni)
+#define PUTN(k, fmt, val) (snprintf(b, sizeof b, fmt, (unsigned long)(val)), PUTS(k, b))
+	snprintf(b, sizeof b, "%04d-%02d-%02d %02d:%02d:%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+	PUTS("Time", b);
+	PUTS("Section", cfgSection);
+	PUTN("hMod", "%lu", hMod);
+	snprintf(b, sizeof b, "%.63s", v->HwName); PUTS("HwName", b);
+	snprintf(b, sizeof b, "%.63s", v->FwName); PUTS("FwName", b);
+	snprintf(b, sizeof b, "%.63s", v->VendorName); PUTS("VendorName", b);
+	snprintf(b, sizeof b, "%.63s", v->PDUApiSwName); PUTS("PDUApiSwName", b);
+	PUTN("MVCIPart1Version", "0x%08lX", v->MVCI_Part1StandardVersion);
+	PUTN("MVCIPart2Version", "0x%08lX", v->MVCI_Part2StandardVersion);
+	PUTN("HwVersion", "0x%08lX", v->HwVersion);
+	PUTN("FwVersion", "0x%08lX", v->FwVersion);
+	PUTN("PDUApiSwVersion", "0x%08lX", v->PDUApiSwVersion);
+	PUTN("HwSerialNumber", "%lu", v->HwSerialNumber);
+	PUTN("HwDate", "0x%08lX", v->HwDate);
+	PUTN("FwDate", "0x%08lX", v->FwDate);
+	PUTN("PDUApiSwDate", "0x%08lX", v->PDUApiSwDate);
+	PUTN("HwInterface", "0x%08lX", v->HwInterface);
+#undef PUTS
+#undef PUTN
+}
+
 T_PDU_ERROR API PDUGetVersion(UNUM32 hMod, PDU_VERSION_DATA *v)
 {
 	ENSURE(GetVersion)
@@ -611,6 +644,7 @@ T_PDU_ERROR API PDUGetVersion(UNUM32 hMod, PDU_VERSION_DATA *v)
 			(unsigned long)v->HwSerialNumber, (unsigned long)v->MVCI_Part1StandardVersion,
 			(unsigned long)v->MVCI_Part2StandardVersion, (unsigned long)v->HwVersion,
 			(unsigned long)v->FwVersion, (unsigned long)v->PDUApiSwVersion);
+		saveReal(hMod, v);
 		maskBuf(v->HwName, sizeof v->HwName);
 		if (cfgHwName[0])
 			snprintf(v->HwName, sizeof v->HwName, "%s", cfgHwName);

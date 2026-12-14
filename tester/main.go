@@ -120,9 +120,11 @@ type shellExecuteInfo struct {
 
 var (
 	hwndMain, hwndStatus, hwndLog uintptr
-	// rows[0]: VAS5054A section, rows[1]: HEX-V2 section (64-bit only); one group box each.
-	rows         [2][]uintptr
-	groups       [2]uintptr
+	// rows[0]: VAS5054A section, rows[1]: HEX-V2 section (64-bit only), rows[2]: tools
+	// for every interface (scan, settings); one group box each, shown in rowOrder.
+	rows         [3][]uintptr
+	groups       [3]uintptr
+	rowOrder     = []int{2, 0, 1}
 	hexcanToggle uintptr
 	guiFont      uintptr // buttons and labels
 	guiMono      uintptr // log and device list
@@ -334,7 +336,8 @@ func layout(w, h int32) {
 		return
 	}
 	y := int32(pad)
-	for r, row := range rows {
+	for _, r := range rowOrder {
+		row := rows[r]
 		if len(row) == 0 {
 			continue
 		}
@@ -475,7 +478,7 @@ func main() {
 	}
 	hwndMain, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("VAS6154Mask"))),
 		uintptr(unsafe.Pointer(u16(title))), wsOverlappedWin|wsVisible,
-		0x80000000, 0x80000000, 1000, 680, 0, 0, hInst, 0)
+		0x80000000, 0x80000000, 1000, 760, 0, 0, hInst, 0)
 
 	// Button font; small enough for "Install into ODIS + ContiTool" on a quarter-width button.
 	uiFont, _, _ := pCreateFontW.Call(^uintptr(13), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(u16("Segoe UI"))))
@@ -491,10 +494,12 @@ func main() {
 	}
 	button := func(text string, id uintptr) uintptr { return control(text, bsMultiline, id) }
 	rows[0] = []uintptr{button("Run test", idTest), button("Install into "+plat.users, idInstall),
-		button("Restore original", idUninstall), button("Open shim log", idOpenLog),
-		button("Settings / version overrides", idSettings), button("Scan all cables", idScan)}
+		button("Restore original", idUninstall), button("Open shim log", idOpenLog)}
 	// Group boxes after the buttons: lower in the z-order, so they never paint over them.
 	groups[0] = control("VAS5054A", bsGroupBox|wsClipSiblings, 0)
+	rows[2] = []uintptr{button("Scan all cables: J2534 drivers, FTDI/HEX cables, USB adapters, COM ports", idScan),
+		button("Settings / version overrides (shim and HEX-V2 driver)", idSettings)}
+	groups[2] = control("All interfaces: find what is connected, edit settings", bsGroupBox|wsClipSiblings, 0)
 	if hexcanAvailable() {
 		hexcanToggle = button(hexcanLabel(), idHexcan)
 		rows[1] = []uintptr{button("Run HEX-V2 test", idHexcanRun), hexcanToggle, button("Detect cable", idDetect),
@@ -516,7 +521,7 @@ func main() {
 	pSendMessageW.Call(hwndLog, wmSetFont, monoFont, 1)
 	pSendMessageW.Call(hwndLog, 0x00C5, 0, 0) // EM_LIMITTEXT: no limit
 
-	layout(984, 641)
+	layout(984, 721)
 	pShowWindow.Call(hwndMain, 5)
 
 	logLine("Shim: %s", dist.dll)

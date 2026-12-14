@@ -68,12 +68,15 @@ Click a field to see what it does. Empty means the default. Restart ODIS/ContiTo
 | `HwVersion`, `FwVersion`, `PDUApiSwVersion` | versions | as above |
 | `HwSerialNumber`, `HwDate`, `FwDate`, `PDUApiSwDate`, `HwInterface` | numbers | decimal or `0x` hex |
 
-The shim log (`Log=1`) shows the real and the masked values of every field. The file
+Next to each override, the settings window shows the **real value** the VCI reported. The shim writes
+these to `vas6154real.ini` next to the DLL on every `PDUGetVersion` of the masked
+module, before applying the overrides. Press **Run test** (or open the VCI in ODIS) once to fill
+them in. The shim log (`Log=1`) also shows the real and the masked values of every field. The file
 version of the 64-bit shim DLL (31.1, for ContiTool) is set at build time in `shim/shim64.rc`.
 
 ## Scan all cables
 
-**Scan all cables** writes an inventory to the log:
+**Scan all cables** (top section "All interfaces" of the window) writes an inventory to the log:
 
 1. J2534 drivers registered under `PassThruSupport.04.04` (32- and 64-bit view): DLL
    bitness, protocols, whether `MatchName` makes the shim show it as a VAS6154A. Each one
