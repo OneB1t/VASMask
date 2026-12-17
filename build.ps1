@@ -24,12 +24,21 @@ Remove-Item dist\x86\*.lib, dist\x86\*.pdb, dist\*.lib, dist\*.pdb -ErrorAction 
 # 32-bit protocol layer) for the 64-bit VW D-PDU API path.
 New-Item -ItemType Directory -Force dist\hexcan | Out-Null
 Run $zig @('cc', '-target', 'x86-windows-gnu', '-O2', '-shared', '-Wall',
-	'-o', 'dist\hexcan\VASMask_HEXCAN.dll', 'hexcan\hexcan_j2534.c', 'hexcan\hexcan.def')
+	'-o', 'dist\hexcan\VASMask_HEXCAN.dll', 'hexcan\hexcan_j2534.c', 'j2534\j2534_core.c', 'hexcan\hexcan.def')
 Run $zig @('cc', '-target', 'x86-windows-gnu', '-O2', '-Wall',
 	'-o', 'dist\hexcan\hexcan_test.exe', 'hexcan\test\hexcan_test.c')
 Remove-Item dist\hexcan\*.lib, dist\hexcan\*.pdb -ErrorAction SilentlyContinue
 Copy-Item hexcan\PROTOCOL.md dist\hexcan\
 if (-not (Test-Path dist\hexcan\hexcan.ini)) { Copy-Item hexcan\hexcan.ini dist\hexcan\ }
+
+# iCar / ELM327 J2534 driver (experimental), same core, 32-bit for the same reason.
+New-Item -ItemType Directory -Force dist\elmcan | Out-Null
+Run $zig @('cc', '-target', 'x86-windows-gnu', '-O2', '-shared', '-Wall',
+	'-o', 'dist\elmcan\VASMask_ELMCAN.dll', 'elmcan\elmcan_j2534.c', 'j2534\j2534_core.c', 'elmcan\elmcan.def')
+Run $zig @('cc', '-target', 'x86-windows-gnu', '-O2', '-Wall', '-DELMCAN',
+	'-o', 'dist\elmcan\elmcan_test.exe', 'hexcan\test\hexcan_test.c')
+Remove-Item dist\elmcan\*.lib, dist\elmcan\*.pdb -ErrorAction SilentlyContinue
+if (-not (Test-Path dist\elmcan\elmcan.ini)) { Copy-Item elmcan\elmcan.ini dist\elmcan\ }
 
 if (-not (Test-Path dist\x86\vas6154shim.ini)) { Copy-Item shim\vas6154shim.ini dist\x86\ }
 if (-not (Test-Path dist\vas6154shim.ini)) { Copy-Item shim\vas6154shim64.ini dist\vas6154shim.ini }

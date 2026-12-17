@@ -10,7 +10,7 @@ import (
 )
 
 // "Settings" window: every key of vas6154shim.ini ([shim]) and, with the HEX-V2
-// driver, of hexcan.ini ([hexcan]) as a text field. Empty = the default (for the
+// and ELM327 drivers, of hexcan.ini ([hexcan]) and elmcan.ini ([elmcan]) as a text field. Empty = the default (for the
 // PDUGetVersion overrides: the real value of the VCI). The shim and the driver
 // read their ini when they are loaded, so ODIS has to be restarted after Save.
 
@@ -33,6 +33,7 @@ type settingColumn struct {
 	ini            func() string
 	fields         []settingField
 	showReal       bool // a "Real value" column from vas6154real.ini
+	below          bool // placed under the previous column instead of beside it
 }
 
 // realIni is written by the shim on every PDUGetVersion of the masked module:
@@ -94,8 +95,8 @@ func shimColumns() []settingColumn {
 			{"HwInterface", "Hardware interface id (decimal or 0x hex).", kNum},
 		}}
 	cols := []settingColumn{mask, ver}
-	if hexcanAvailable() {
-		cols = append(cols, settingColumn{title: "HEX-V2 driver (hexcan\\hexcan.ini)", section: "hexcan", ini: hexcanIni,
+	if hexDrv.available() {
+		cols = append(cols, settingColumn{title: "HEX-V2 driver (hexcan\\hexcan.ini)", section: "hexcan", ini: hexDrv.ini,
 			fields: []settingField{
 				{"Description", "FTDI description of the cable (empty = match by serial only). \"Detect cable\" fills this.", kText},
 				{"Serial", "FTDI serial number of the cable (empty = match by description only).", kText},
@@ -107,6 +108,18 @@ func shimColumns() []settingColumn {
 				{"BatteryVoltage", "mV reported by READ_VBATT (the cable cannot measure it).", kNum},
 				{"Log", "0 = off, 1 = calls and setup, 2 = also every CAN frame.", kNum},
 				{"LogFile", "Other path for hexcan.log (empty = next to the DLL).", kText},
+			}})
+	}
+	if elmDrv.available() {
+		cols = append(cols, settingColumn{title: "ELM327 driver (elmcan\\elmcan.ini)", section: "elmcan", ini: elmDrv.ini,
+			below: hexDrv.available(),
+			fields: []settingField{
+				{"Port", "COM port of the dongle, e.g. COM5. \"1. Find ELM327 dongle\" fills this and Baud.", kText},
+				{"Baud", "Serial speed of a USB ELM327 (Bluetooth ports ignore it). Default 38400.", kNum},
+				{"CommandTimeout", "ms to wait for the answer to an AT command. Default 1000.", kNum},
+				{"ResponseTimeout", "ms the dongle listens for replies after sending a frame (ATST, max 1020). Default 1000.", kNum},
+				{"Log", "0 = off, 1 = calls and setup, 2 = also every CAN frame and ELM line.", kNum},
+				{"LogFile", "Other path for elmcan.log (empty = next to the DLL).", kText},
 			}})
 	}
 	return cols
@@ -311,12 +324,23 @@ func showSettings() {
 		}
 		return labelW + editW + pad*2
 	}
-	maxRows, clientW := 0, pad
-	for _, c := range setCols {
-		maxRows = max(maxRows, len(c.fields))
-		clientW += colW(c)
+	// Top-left corner of each column.
+	colX, colY := make([]int, len(setCols)), make([]int, len(setCols))
+	clientW, bottom := 0, 0
+	for c, col := range setCols {
+		switch {
+		case c == 0:
+			colX[c], colY[c] = pad, pad
+		case col.below:
+			colX[c], colY[c] = colX[c-1], colY[c-1]+headH+len(setCols[c-1].fields)*rowH+pad
+		default:
+			colX[c], colY[c] = clientW, pad
+		}
+		clientW = max(clientW, colX[c]+colW(col))
+		bottom = max(bottom, colY[c]+headH+len(col.fields)*rowH)
 	}
-	hintY := pad + headH + maxRows*rowH + pad
+	clientW += pad
+	hintY := bottom + pad
 	btnY := hintY + 44 + pad
 	clientH := btnY + 30 + pad
 
@@ -345,16 +369,16 @@ func showSettings() {
 	setEdits = make([][]uintptr, len(setCols))
 	setReals = make([][]uintptr, len(setCols))
 	id := idSetField
-	x := pad
 	for c, col := range setCols {
-		static(col.title, x, pad, labelW+editW, headH-4, guiFont)
+		x, top := colX[c], colY[c]
+		static(col.title, x, top, labelW+editW, headH-4, guiFont)
 		if col.showReal {
-			static("Real value", x+labelW+editW+pad, pad, realW, headH-4, guiFont)
+			static("Real value", x+labelW+editW+pad, top, realW, headH-4, guiFont)
 		}
 		setEdits[c] = make([]uintptr, len(col.fields))
 		setReals[c] = make([]uintptr, len(col.fields))
 		for i, f := range col.fields {
-			y := pad + headH + i*rowH
+			y := top + headH + i*rowH
 			static(f.key, x, y+3, labelW, rowH-6, guiFont)
 			e, _, _ := pCreateWindowExW.Call(0x200, uintptr(unsafe.Pointer(u16("EDIT"))), 0,
 				wsChild|wsVisible|0x0080|0x00010000, // ES_AUTOHSCROLL, WS_TABSTOP
@@ -366,7 +390,6 @@ func showSettings() {
 			}
 			id++
 		}
-		x += colW(col)
 	}
 	setHint = static("Click a field for its meaning. Empty = default / real value.", pad, hintY, clientW-pad*2, 44, guiFont)
 	for i, l := range []string{"Save", "Reload", "Clear version overrides", "Close"} {

@@ -20,6 +20,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Built a second time with -DELMCAN as elmcan_test.exe: the same test for the
+ * ELM327 driver (-switch and -detect are HEX-V2 only). */
+#ifdef ELMCAN
+#define DRIVER_DLL "VASMask_ELMCAN.dll"
+#else
+#define DRIVER_DLL "VASMask_HEXCAN.dll"
+#endif
+
 typedef struct {
 	unsigned long ProtocolID, RxStatus, TxFlags, Timestamp, DataSize, ExtraDataIndex;
 	unsigned char Data[4128];
@@ -151,7 +159,7 @@ int main(int argc, char **argv)
 	unsigned long req = argc > 1 && !switchOnly ? strtoul(argv[1], NULL, 16) : 0x7E0;
 	unsigned long resp = req == 0x710 ? 0x77A : req + 8;
 	GetModuleFileNameA(NULL, path, MAX_PATH);
-	strcpy(strrchr(path, '\\') + 1, "VASMask_HEXCAN.dll");
+	strcpy(strrchr(path, '\\') + 1, DRIVER_DLL);
 	HMODULE dll = LoadLibraryA(path);
 	if (!dll) {
 		printf("cannot load %s\n", path);
@@ -203,8 +211,9 @@ int main(int argc, char **argv)
 	msg.Data[3] = (unsigned char)req;
 	msg.Data[4] = 0x02; msg.Data[5] = 0x3E; msg.Data[6] = 0x00;
 	int echo = 0, answer = 0, sent = 0;
-	DWORD end = GetTickCount() + 1500;
-	while (GetTickCount() < end) {
+	/* Up to 5 s: an ELM327 over Bluetooth needs tens of ms per frame. */
+	DWORD end = GetTickCount() + 5000;
+	while (GetTickCount() < end && !(sent == 10 && echo >= 10 && answer >= 10)) {
 		if (sent < 10) {
 			n = 1;
 			if (check("WriteMsgs 3E 00", WriteMsgs(ch, &msg, &n, 100)))

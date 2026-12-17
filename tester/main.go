@@ -87,6 +87,10 @@ const (
 	idDetect    = 109
 	idSettings  = 110
 	idScan      = 111
+	idElm       = 112
+	idElmRun    = 113
+	idElmLog    = 114
+	idElmFind   = 115
 )
 
 type wndClassEx struct {
@@ -120,18 +124,20 @@ type shellExecuteInfo struct {
 
 var (
 	hwndMain, hwndStatus, hwndLog uintptr
-	// rows[0]: VAS5054A section, rows[1]: HEX-V2 section (64-bit only), rows[2]: tools
-	// for every interface (scan, settings); one group box each, shown in rowOrder.
-	rows         [3][]uintptr
-	groups       [3]uintptr
-	rowOrder     = []int{2, 0, 1}
-	hexcanToggle uintptr
-	guiFont      uintptr // buttons and labels
-	guiMono      uintptr // log and device list
-	statusColor  uintptr = 0x606060
-	dist         distFiles
-	exeDir       string
-	busy         sync.Mutex
+	// rows[0]: ODIS section (install, test), rows[1]: HEX-V2 section, rows[3]: ELM327
+	// section (both 64-bit only), rows[2]: tools for every interface (scan, settings);
+	// one group box each, shown in rowOrder: tools, cables, ODIS as the last step.
+	rows        [4][]uintptr
+	groups      [4]uintptr
+	rowOrder    = []int{2, 1, 3, 0}
+	hexToggle   uintptr
+	elmToggle   uintptr
+	guiFont     uintptr // buttons and labels
+	guiMono     uintptr // log and device list
+	statusColor uintptr = 0x606060
+	dist        distFiles
+	exeDir      string
+	busy        sync.Mutex
 )
 
 func u16(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
@@ -160,9 +166,9 @@ func enableButtons(on bool) {
 	}
 }
 
-// doHexcanTool runs the driver's test tool (32-bit, the GUI is 64-bit) with
-// arg ("" = full test, "-switch" = dumb mode only) and shows its output.
-func doHexcanTool(arg, title, working, ok, failed string) {
+// doDriverTool runs the driver's test tool (32-bit, the GUI is 64-bit) with
+// arg ("" = full test, "-switch" = HEX-V2 dumb mode only) and shows its output.
+func doDriverTool(d *driver, arg, title, working, ok, failed string) {
 	if !busy.TryLock() {
 		return
 	}
@@ -175,7 +181,7 @@ func doHexcanTool(arg, title, working, ok, failed string) {
 		if arg != "" {
 			args = append(args, arg)
 		}
-		out, err := runHexcanTool(args...)
+		out, err := d.runTool(args...)
 		for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
 			logLine("%s", strings.TrimRight(l, "\r"))
 		}
@@ -205,34 +211,51 @@ func doScan() {
 }
 
 func doDumbMode() {
-	doHexcanTool("-switch", "HEX-V2 dumb mode", "Switching the HEX-V2 cable to dumb mode...",
+	doDriverTool(hexDrv, "-switch", "HEX-V2 dumb mode", "Switching the HEX-V2 cable to dumb mode...",
 		"HEX-V2 is in dumb CAN mode. The driver repeats this switch on every connect.",
 		"HEX-V2 not switched to dumb mode")
 }
 
 // doHexcanTest: open, dumb mode, TesterPresent to the engine ECU (0x7E0) ten times.
 func doHexcanTest() {
-	doHexcanTool("", "HEX-V2 test", "Testing the HEX-V2 cable (TesterPresent to the engine ECU, ignition on)...",
+	doDriverTool(hexDrv, "", "HEX-V2 test", "Testing the HEX-V2 cable (TesterPresent to the engine ECU, ignition on)...",
 		"WORKS - the HEX-V2 sends and receives CAN frames; the engine ECU answered.",
 		"no answer from the engine ECU; is the ignition on and the cable plugged in?")
 }
 
-// hexcanLabel is the text of the HEX-V2 button for the current registration.
-func hexcanLabel() string {
-	if hexcanRegistered() != "" {
-		return "Remove HEX-V2 cable"
+// doElmTest: the same TesterPresent test through the ELM327 driver. Without a
+// port yet, it opens "Find ELM327 dongle" (step 1) instead.
+func doElmTest() {
+	port := iniGet(elmDrv.ini(), "elmcan", "Port", "")
+	if port == "" {
+		setStatus("First find the dongle: pick it in this window, then run the test again.", 0x2020C0)
+		showDetect(elmFinder)
+		return
 	}
-	return "Use HEX-V2 cable"
+	doDriverTool(elmDrv, "", "ELM327 test", "Testing the ELM327 on "+port+" (TesterPresent to the engine ECU, ignition on)...",
+		"WORKS - the ELM327 sends and receives CAN frames; the engine ECU answered. Next: \"3. Use ELM327 dongle as VAS6154\".",
+		"no answer from the engine ECU on "+port+"; dongle in the car, ignition on? Try \"1. Find ELM327 dongle\" again")
+}
+
+// toggleButton returns the register/remove button of driver d.
+func toggleButton(d *driver) uintptr {
+	if d == elmDrv {
+		return elmToggle
+	}
+	return hexToggle
 }
 
 func refreshInstallState() {
-	if hexcanAvailable() {
-		if lib := hexcanRegistered(); lib != "" {
-			logLine("HEX-V2: J2534 driver registered (%s); the shim shows it as VAS6154A.", lib)
-		} else {
-			logLine("HEX-V2: J2534 driver not registered. \"Use HEX-V2 cable\" lets the HEX-V2 act as the VAS6154.")
+	for _, d := range []*driver{hexDrv, elmDrv} {
+		if !d.available() {
+			continue
 		}
-		pSetWindowTextW.Call(hexcanToggle, uintptr(unsafe.Pointer(u16(hexcanLabel()))))
+		if lib := d.registered(); lib != "" {
+			logLine("%s: J2534 driver registered (%s); the shim shows it as VAS6154A.", d.label, lib)
+		} else {
+			logLine("%s: J2534 driver not registered. %q lets the %s act as the VAS6154.", d.label, d.toggleLabel(), d.label)
+		}
+		pSetWindowTextW.Call(toggleButton(d), uintptr(unsafe.Pointer(u16(d.toggleLabel()))))
 	}
 	on := installedAPIs()
 	for _, api := range plat.apis {
@@ -319,14 +342,33 @@ func doElevated(arg, what string) {
 			return
 		}
 		refreshInstallState()
-		if arg == "-hexcan-register" && hexcanRegistered() != "" {
-			setStatus("HEX-V2 cable registered as J2534 device. Install into ODIS too, then press \"Run test\".", 0x208020)
+		if d := registerArg(arg); d != nil && d.registered() != "" {
+			setStatus(d.label+" "+d.noun+" registered. Last step: \"Install into "+plat.users+"\" in the ODIS section, then \"Run test\" there.", 0x208020)
 		} else if arg == "-install" && len(installedAPIs()) > 0 {
 			setStatus("Installed. In ODIS select the diagnostic interface VAS6154, then restart ODIS.", 0x208020)
 		} else if arg == "-uninstall" && len(installedAPIs()) == 0 {
 			setStatus("Original "+plat.original+" entries restored.", 0x606060)
 		}
 	}()
+}
+
+// registerArg is the driver an elevated "-<dir>-register" argument names.
+func registerArg(arg string) *driver {
+	for _, d := range []*driver{hexDrv, elmDrv} {
+		if arg == "-"+d.dir+"-register" {
+			return d
+		}
+	}
+	return nil
+}
+
+// toggleDriver registers or removes driver d (elevated).
+func toggleDriver(d *driver) {
+	if d.registered() != "" {
+		doElevated("-"+d.dir+"-unregister", "Removing the "+d.label+" J2534 driver")
+	} else {
+		doElevated("-"+d.dir+"-register", "Registering the "+d.label+" J2534 driver")
+	}
 }
 
 func layout(w, h int32) {
@@ -382,19 +424,23 @@ func wndProc(hwnd uintptr, m uint32, wp, lp uintptr) uintptr {
 		case idHexcanRun:
 			doHexcanTest()
 		case idDetect:
-			showDetect()
+			showDetect(hexFinder)
+		case idElmFind:
+			showDetect(elmFinder)
 		case idSettings:
 			showSettings()
 		case idScan:
 			doScan()
 		case idHexcanLog:
-			exec.Command("notepad.exe", filepath.Join(exeDir, "hexcan", "hexcan.log")).Start()
+			exec.Command("notepad.exe", hexDrv.log()).Start()
 		case idHexcan:
-			if hexcanRegistered() != "" {
-				doElevated("-hexcan-unregister", "Removing the HEX-V2 J2534 driver")
-			} else {
-				doElevated("-hexcan-register", "Registering the HEX-V2 J2534 driver")
-			}
+			toggleDriver(hexDrv)
+		case idElmRun:
+			doElmTest()
+		case idElmLog:
+			exec.Command("notepad.exe", elmDrv.log()).Start()
+		case idElm:
+			toggleDriver(elmDrv)
 		}
 		return 0
 	case wmDestroy:
@@ -423,9 +469,13 @@ func main() {
 		case "-uninstall":
 			err = uninstall(dist)
 		case "-hexcan-register":
-			err = enableHexcan(exeDir, dist)
+			err = hexDrv.enable(exeDir, dist)
 		case "-hexcan-unregister":
-			err = unregisterHexcan()
+			err = hexDrv.unregister()
+		case "-elmcan-register":
+			err = elmDrv.enable(exeDir, dist)
+		case "-elmcan-unregister":
+			err = elmDrv.unregister()
 		case "-j2534probe": // helper of "Scan all cables": opens one J2534 driver, prints one line
 			if len(os.Args) > 2 {
 				fmt.Println(j2534Probe(os.Args[2]))
@@ -473,12 +523,12 @@ func main() {
 	pRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
 	title := "VAS6154 Mask v" + version + " for VAS5054A (" + plat.name + ")"
-	if hexcanAvailable() {
-		title = "VAS6154 Mask v" + version + " for VAS5054A and HEX-V2 (" + plat.name + ")"
+	if hexDrv.available() {
+		title = "VAS6154 Mask v" + version + " for VAS5054A, HEX-V2 and ELM327 (" + plat.name + ")"
 	}
 	hwndMain, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("VAS6154Mask"))),
 		uintptr(unsafe.Pointer(u16(title))), wsOverlappedWin|wsVisible,
-		0x80000000, 0x80000000, 1000, 760, 0, 0, hInst, 0)
+		0x80000000, 0x80000000, 1000, 840, 0, 0, hInst, 0)
 
 	// Button font; small enough for "Install into ODIS + ContiTool" on a quarter-width button.
 	uiFont, _, _ := pCreateFontW.Call(^uintptr(13), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(u16("Segoe UI"))))
@@ -496,20 +546,31 @@ func main() {
 	rows[0] = []uintptr{button("Run test", idTest), button("Install into "+plat.users, idInstall),
 		button("Restore original", idUninstall), button("Open shim log", idOpenLog)}
 	// Group boxes after the buttons: lower in the z-order, so they never paint over them.
-	groups[0] = control("VAS5054A", bsGroupBox|wsClipSiblings, 0)
+	odisTitle := "ODIS / ContiTool: install the VAS6154 mask and test it"
+	if hexDrv.available() || elmDrv.available() {
+		odisTitle = "ODIS / ContiTool, last step for every interface: install the VAS6154 mask and test it (a VAS5054A needs only this)"
+	}
+	groups[0] = control(odisTitle, bsGroupBox|wsClipSiblings, 0)
 	rows[2] = []uintptr{button("Scan all cables: J2534 drivers, FTDI/HEX cables, USB adapters, COM ports", idScan),
-		button("Settings / version overrides (shim and HEX-V2 driver)", idSettings)}
+		button("Settings / version overrides (shim and cable drivers)", idSettings)}
 	groups[2] = control("All interfaces: find what is connected, edit settings", bsGroupBox|wsClipSiblings, 0)
-	if hexcanAvailable() {
-		hexcanToggle = button(hexcanLabel(), idHexcan)
-		rows[1] = []uintptr{button("Run HEX-V2 test", idHexcanRun), hexcanToggle, button("Detect cable", idDetect),
+	if hexDrv.available() {
+		hexToggle = button(hexDrv.toggleLabel(), idHexcan)
+		rows[1] = []uintptr{button("1. Detect HEX-V2 cable", idDetect), button("2. Run HEX-V2 test", idHexcanRun), hexToggle,
 			button("Switch HEX-V2 to dumb mode", idDumbMode), button("Open HEX-V2 log", idHexcanLog)}
-		groups[1] = control("HEX-V2 cable as VAS6154: register it here, then use Install and Run test above",
+		groups[1] = control("HEX-V2 cable (Ross-Tech or clone) as VAS6154: steps 1-3, then the ODIS section below",
+			bsGroupBox|wsClipSiblings, 0)
+	}
+	if elmDrv.available() {
+		elmToggle = button(elmDrv.toggleLabel(), idElm)
+		rows[3] = []uintptr{button("1. Find ELM327 dongle (pair a Bluetooth one in Windows first)", idElmFind),
+			button("2. Run ELM327 test", idElmRun), elmToggle, button("Open ELM327 log", idElmLog)}
+		groups[3] = control("ELM327 dongle (iCar Pro, other Bluetooth or USB ELM327) as VAS6154, EXPERIMENTAL: steps 1-3, then the ODIS section below",
 			bsGroupBox|wsClipSiblings, 0)
 	}
 	hint := "Plug in the VAS5054A, close ODIS, then press \"Run test\"."
-	if hexcanAvailable() {
-		hint = "Plug in the VAS5054A/HEX-V2, close ODIS, then press \"Run test\"."
+	if hexDrv.available() {
+		hint = "VAS5054A: plug it in and use the ODIS section. HEX-V2 or ELM327: steps 1-3 of its section first."
 	}
 	hwndStatus, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))),
 		uintptr(unsafe.Pointer(u16(hint))),
@@ -521,7 +582,7 @@ func main() {
 	pSendMessageW.Call(hwndLog, wmSetFont, monoFont, 1)
 	pSendMessageW.Call(hwndLog, 0x00C5, 0, 0) // EM_LIMITTEXT: no limit
 
-	layout(984, 721)
+	layout(984, 801)
 	pShowWindow.Call(hwndMain, 5)
 
 	logLine("Shim: %s", dist.dll)

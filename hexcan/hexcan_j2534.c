@@ -1,96 +1,15 @@
 /*
- * SAE J2534-1 (04.04) PassThru driver for a HEX-V2 cable used as a plain
- * ("dumb") CAN adapter, so the VW D-PDU API sees it as a J2534 module that the
- * VAS6154 mask shim can present as a VAS6154A.
+ * HEX-V2 transport of the VASMask J2534 driver (VASMask_HEXCAN.dll): the
+ * cable runs as a plain ("dumb") CAN adapter, so the VW D-PDU API sees it as a
+ * J2534 module that the VAS6154 mask shim can present as a VAS6154A.
  *
- * The cable protocol is described in PROTOCOL.md. Only raw CAN (CAN and CAN_PS) is offered: the VW D-PDU API runs
- * ISO-TP, TP2.0 and TP1.6 itself on top of raw CAN through J2534.
- *
- * Configuration: hexcan.ini next to the DLL, section [hexcan].
+ * The cable protocol is described in PROTOCOL.md; the J2534 API is in
+ * ../j2534/j2534_core.c. Configuration: hexcan.ini next to the DLL, section [hexcan].
  */
-#include <windows.h>
-#include <stdio.h>
-#include <string.h>
-#include <stdarg.h>
-#include <stddef.h>
+#include "../j2534/j2534_core.h"
 
-#define API __stdcall
-#define DLL_VERSION "1.1.2"
-
-/* ---------------- J2534 declarations ---------------- */
-
-typedef struct {
-	unsigned long ProtocolID;
-	unsigned long RxStatus;
-	unsigned long TxFlags;
-	unsigned long Timestamp;
-	unsigned long DataSize;
-	unsigned long ExtraDataIndex;
-	unsigned char Data[4128];
-} PASSTHRU_MSG;
-
-typedef struct {
-	unsigned long Parameter;
-	unsigned long Value;
-} SCONFIG;
-
-typedef struct {
-	unsigned long NumOfParams;
-	SCONFIG *ConfigPtr;
-} SCONFIG_LIST;
-
-#define CAN 5
-#define CAN_PS 0x8004
-
-#define STATUS_NOERROR 0x00
-#define ERR_NOT_SUPPORTED 0x01
-#define ERR_INVALID_CHANNEL_ID 0x02
-#define ERR_INVALID_PROTOCOL_ID 0x03
-#define ERR_NULL_PARAMETER 0x04
-#define ERR_INVALID_IOCTL_VALUE 0x05
-#define ERR_INVALID_FLAGS 0x06
-#define ERR_FAILED 0x07
-#define ERR_DEVICE_NOT_CONNECTED 0x08
-#define ERR_TIMEOUT 0x09
-#define ERR_INVALID_MSG 0x0A
-#define ERR_INVALID_TIME_INTERVAL 0x0B
-#define ERR_EXCEEDED_LIMIT 0x0C
-#define ERR_INVALID_MSG_ID 0x0D
-#define ERR_DEVICE_IN_USE 0x0E
-#define ERR_INVALID_IOCTL_ID 0x0F
-#define ERR_BUFFER_EMPTY 0x10
-#define ERR_BUFFER_FULL 0x11
-#define ERR_CHANNEL_IN_USE 0x14
-#define ERR_MSG_PROTOCOL_ID 0x15
-#define ERR_INVALID_FILTER_ID 0x16
-#define ERR_INVALID_BAUDRATE 0x19
-#define ERR_INVALID_DEVICE_ID 0x1A
-
-#define GET_CONFIG 0x01
-#define SET_CONFIG 0x02
-#define READ_VBATT 0x03
-#define CLEAR_TX_BUFFER 0x07
-#define CLEAR_RX_BUFFER 0x08
-#define CLEAR_PERIODIC_MSGS 0x09
-#define CLEAR_MSG_FILTERS 0x0A
-#define READ_PROG_VOLTAGE 0x0E
-#define GET_DEVICE_INFO 0x800C
-#define READ_PIN_VOLTAGE 0x800E /* J2534-2; the VW layer reads pin 16 with it */
-
-#define DATA_RATE 0x01
-#define LOOPBACK 0x03
-#define BIT_SAMPLE_POINT 0x17
-#define SYNC_JUMP_WIDTH 0x18
-#define CAN_MIXED_FORMAT 0x8000
-#define J1962_PINS 0x8001
-
-#define PASS_FILTER 1
-#define BLOCK_FILTER 2
-#define FLOW_CONTROL_FILTER 3
-
-#define TX_MSG_TYPE 0x0001
-#define CAN_29BIT_ID 0x0100
-#define CAN_ID_BOTH 0x0800
+const char tpName[] = "HEX-V2";
+const char tpSection[] = "hexcan";
 
 /* ---------------- FTD2XX (loaded at run time) ---------------- */
 
@@ -144,107 +63,21 @@ static unsigned char sessionKey[16]; /* derived from sessionBlob */
 
 /* ---------------- state ---------------- */
 
-#define MAX_CHANNELS 2
-#define MAX_FILTERS 10
-#define MAX_PERIODIC 10
-#define RXQ_SIZE 4096
-
-typedef struct {
-	unsigned long id, rxStatus, timestamp;
-	unsigned char len, data[8];
-} canmsg;
-
-typedef struct {
-	int used, type;
-	unsigned long size;
-	unsigned char mask[12], pattern[12];
-} filter;
-
-struct channel;
-typedef struct {
-	int used;
-	struct channel *ch;
-	HANDLE timer;
-	PASSTHRU_MSG msg;
-} periodic;
-
-typedef struct channel {
-	int used;
-	unsigned long protocol, flags, baud, loopback;
-	filter filters[MAX_FILTERS];
-	periodic periodics[MAX_PERIODIC];
-	canmsg q[RXQ_SIZE];
-	int qHead, qTail;
-	HANDLE rxEvent;
-} channel;
-
-static HMODULE self;
-static char iniPath[MAX_PATH], logPath[MAX_PATH];
-static FILE *logFile;
-static CRITICAL_SECTION logLock, apiLock, stateLock, txLock;
-static INIT_ONCE initOnce = INIT_ONCE_STATIC_INIT;
-static char lastError[80] = "";
-
+static CRITICAL_SECTION txLock, replyLock;
 static FT_HANDLE dev;
-static int opened;
 static HANDLE rxThread, rxNotify, replyEvent;
 static volatile LONG stopping;
-static unsigned short frameCounter;
+static unsigned short frameCounter; /* under replyLock */
 static unsigned char reply[64];
 static int replyLen, expectReply;
 static unsigned long hwBaud; /* bit rate the MCP2515 is configured for, 0 = not configured */
 static int fwMajor, fwMinor;
-static channel channels[MAX_CHANNELS];
-static LARGE_INTEGER qpcFreq, qpcStart;
-static HANDLE timerQueue;
 
-static int cfgLog, cfgAckTimeout, cfgCmdTimeout, cfgLatency, cfgMinFirmware;
+static int cfgAckTimeout, cfgCmdTimeout, cfgLatency, cfgMinFirmware;
 static unsigned long cfgVoltage;
 static char cfgDescription[64], cfgSerial[16], cfgFtdiLib[MAX_PATH];
 
 /* ---------------- helpers ---------------- */
-
-static void logf(const char *fmt, ...)
-{
-	if (!logFile)
-		return;
-	SYSTEMTIME t;
-	GetLocalTime(&t);
-	EnterCriticalSection(&logLock);
-	fprintf(logFile, "%02d:%02d:%02d.%03d [%5lu] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, GetCurrentThreadId());
-	va_list ap;
-	va_start(ap, fmt);
-	vfprintf(logFile, fmt, ap);
-	va_end(ap);
-	fputc('\n', logFile);
-	fflush(logFile);
-	LeaveCriticalSection(&logLock);
-}
-
-static long fail(long code, const char *fmt, ...)
-{
-	va_list ap;
-	va_start(ap, fmt);
-	vsnprintf(lastError, sizeof lastError, fmt, ap);
-	va_end(ap);
-	logf("error 0x%02lX: %s", (unsigned long)code, lastError);
-	return code;
-}
-
-static void hexs(char *out, size_t cap, const unsigned char *p, int n)
-{
-	size_t o = 0;
-	out[0] = 0;
-	for (int i = 0; i < n && o + 4 < cap; i++)
-		o += sprintf(out + o, "%02X ", p[i]);
-}
-
-static unsigned long timestampUs(void)
-{
-	LARGE_INTEGER now;
-	QueryPerformanceCounter(&now);
-	return (unsigned long)((now.QuadPart - qpcStart.QuadPart) * 1000000 / qpcFreq.QuadPart);
-}
 
 static unsigned char xorSum(const unsigned char *p, int n)
 {
@@ -291,54 +124,23 @@ static void deriveSessionKey(void)
 	}
 }
 
-static BOOL CALLBACK init(PINIT_ONCE once, PVOID param, PVOID *ctx)
+void tpInit(const char *ini)
 {
-	char dir[MAX_PATH];
-	(void)once; (void)param; (void)ctx;
-	GetModuleFileNameA(self, dir, MAX_PATH);
-	char *slash = strrchr(dir, '\\');
-	if (slash)
-		*slash = 0;
-	snprintf(iniPath, MAX_PATH, "%s\\hexcan.ini", dir);
-	const char *s = "hexcan";
-	cfgLog = GetPrivateProfileIntA(s, "Log", 1, iniPath);
-	cfgAckTimeout = GetPrivateProfileIntA(s, "AckTimeout", 100, iniPath);
-	cfgCmdTimeout = GetPrivateProfileIntA(s, "CommandTimeout", 500, iniPath);
-	cfgLatency = GetPrivateProfileIntA(s, "LatencyTimer", 2, iniPath);
-	cfgMinFirmware = GetPrivateProfileIntA(s, "MinFirmware", 196, iniPath);
-	cfgVoltage = GetPrivateProfileIntA(s, "BatteryVoltage", 12000, iniPath);
-	GetPrivateProfileStringA(s, "Description", "Ross-Tech HEX-USB", cfgDescription, sizeof cfgDescription, iniPath);
-	GetPrivateProfileStringA(s, "Serial", "RT000001", cfgSerial, sizeof cfgSerial, iniPath);
-	GetPrivateProfileStringA(s, "FtdiLibrary", "ftd2xx.dll", cfgFtdiLib, sizeof cfgFtdiLib, iniPath);
-	GetPrivateProfileStringA(s, "LogFile", "", logPath, sizeof logPath, iniPath);
-	if (!logPath[0])
-		snprintf(logPath, MAX_PATH, "%s\\hexcan.log", dir);
-	InitializeCriticalSection(&logLock);
-	InitializeCriticalSection(&apiLock);
-	InitializeCriticalSection(&stateLock);
+	const char *s = tpSection;
+	cfgAckTimeout = GetPrivateProfileIntA(s, "AckTimeout", 100, ini);
+	cfgCmdTimeout = GetPrivateProfileIntA(s, "CommandTimeout", 500, ini);
+	cfgLatency = GetPrivateProfileIntA(s, "LatencyTimer", 2, ini);
+	cfgMinFirmware = GetPrivateProfileIntA(s, "MinFirmware", 196, ini);
+	cfgVoltage = GetPrivateProfileIntA(s, "BatteryVoltage", 12000, ini);
+	GetPrivateProfileStringA(s, "Description", "Ross-Tech HEX-USB", cfgDescription, sizeof cfgDescription, ini);
+	GetPrivateProfileStringA(s, "Serial", "RT000001", cfgSerial, sizeof cfgSerial, ini);
+	GetPrivateProfileStringA(s, "FtdiLibrary", "ftd2xx.dll", cfgFtdiLib, sizeof cfgFtdiLib, ini);
 	InitializeCriticalSection(&txLock);
-	if (cfgLog)
-		logFile = fopen(logPath, "a");
-	QueryPerformanceFrequency(&qpcFreq);
-	QueryPerformanceCounter(&qpcStart);
+	InitializeCriticalSection(&replyLock);
 	deriveSessionKey();
 	char k[64];
 	hexs(k, sizeof k, sessionKey, 16);
-	logf("==== HEX-V2 J2534 " DLL_VERSION " loaded, pid %lu, session key %s", GetCurrentProcessId(), k);
-	return TRUE;
-}
-
-#define ENTER() InitOnceExecuteOnce(&initOnce, init, NULL, NULL); EnterCriticalSection(&apiLock)
-#define LEAVE(r) do { long r_ = (r); LeaveCriticalSection(&apiLock); return r_; } while (0)
-
-BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r)
-{
-	(void)r;
-	if (reason == DLL_PROCESS_ATTACH) {
-		self = h;
-		DisableThreadLibraryCalls(h);
-	}
-	return TRUE;
+	logMsg("session key %s", k);
 }
 
 static int loadFtdi(void)
@@ -348,7 +150,7 @@ static int loadFtdi(void)
 	ft.dll = LoadLibraryA(cfgFtdiLib);
 	if (!ft.dll)
 		return 0;
-#define F(name) if (!(*(FARPROC *)&ft.name = GetProcAddress(ft.dll, "FT_" #name))) { logf("ftd2xx: no FT_" #name); FreeLibrary(ft.dll); ft.dll = NULL; return 0; }
+#define F(name) if (!(*(FARPROC *)&ft.name = GetProcAddress(ft.dll, "FT_" #name))) { logMsg("ftd2xx: no FT_" #name); FreeLibrary(ft.dll); ft.dll = NULL; return 0; }
 	F(CreateDeviceInfoList) F(GetDeviceInfoList) F(Open) F(Close) F(Read) F(Write) F(SetBaudRate)
 	F(SetDataCharacteristics) F(SetFlowControl) F(ClrDtr) F(ClrRts) F(SetTimeouts) F(Purge)
 	F(SetLatencyTimer) F(GetQueueStatus) F(SetEventNotification)
@@ -357,49 +159,6 @@ static int loadFtdi(void)
 }
 
 /* ---------------- receive path ---------------- */
-
-static int filterMatch(const filter *f, const unsigned char *d, unsigned long n)
-{
-	if (n < f->size)
-		return 0;
-	for (unsigned long i = 0; i < f->size; i++)
-		if ((d[i] & f->mask[i]) != (f->pattern[i] & f->mask[i]))
-			return 0;
-	return 1;
-}
-
-/* J2534 rule: a frame is received when a pass filter matches and no block filter does. */
-static int passes(const channel *c, const canmsg *m)
-{
-	unsigned char d[12];
-	int pass = 0;
-	d[0] = (unsigned char)(m->id >> 24);
-	d[1] = (unsigned char)(m->id >> 16);
-	d[2] = (unsigned char)(m->id >> 8);
-	d[3] = (unsigned char)m->id;
-	memcpy(d + 4, m->data, m->len);
-	for (int i = 0; i < MAX_FILTERS; i++) {
-		const filter *f = &c->filters[i];
-		if (!f->used || !filterMatch(f, d, 4 + m->len))
-			continue;
-		if (f->type == BLOCK_FILTER)
-			return 0;
-		pass = 1;
-	}
-	return pass;
-}
-
-static void enqueue(channel *c, const canmsg *m)
-{
-	int next = (c->qTail + 1) % RXQ_SIZE;
-	if (next == c->qHead) {
-		logf("rx queue full, frame 0x%lX dropped", m->id);
-		return;
-	}
-	c->q[c->qTail] = *m;
-	c->qTail = next;
-	SetEvent(c->rxEvent);
-}
 
 static void canReceived(const unsigned char *f)
 {
@@ -419,33 +178,17 @@ static void canReceived(const unsigned char *f)
 	if (m.len > 8)
 		m.len = 8;
 	memcpy(m.data, p + 6, m.len);
-	m.timestamp = timestampUs();
-
-	EnterCriticalSection(&stateLock);
+	EnterCriticalSection(&replyLock);
 	frameCounter = (unsigned short)((p[14] | p[15] << 8) + 1);
-	for (int i = 0; i < MAX_CHANNELS; i++) {
-		channel *c = &channels[i];
-		if (!c->used)
-			continue;
-		int ext = (m.rxStatus & CAN_29BIT_ID) != 0;
-		if (!(c->flags & CAN_ID_BOTH) && ext != ((c->flags & CAN_29BIT_ID) != 0))
-			continue;
-		if (passes(c, &m))
-			enqueue(c, &m);
-	}
-	LeaveCriticalSection(&stateLock);
-	if (logFile && cfgLog > 1) {
-		char h[40];
-		hexs(h, sizeof h, m.data, m.len);
-		logf("RX %03lX [%u] %s", m.id, m.len, h);
-	}
+	LeaveCriticalSection(&replyLock);
+	canDeliver(&m);
 }
 
 static void frameReceived(const unsigned char *f, int n)
 {
 	if (f[2] == TYPE_CAN_RX && n == CAN_FRAME_LEN) {
 		if (xorSum(f, n)) {
-			logf("checksum error in CAN frame");
+			logMsg("checksum error in CAN frame");
 			return;
 		}
 		canReceived(f);
@@ -453,19 +196,19 @@ static void frameReceived(const unsigned char *f, int n)
 	}
 	char h[200];
 	hexs(h, sizeof h, f, n);
-	EnterCriticalSection(&stateLock);
+	EnterCriticalSection(&replyLock);
 	if (expectReply) {
 		replyLen = n < (int)sizeof reply ? n : (int)sizeof reply;
 		memcpy(reply, f, replyLen);
 		expectReply = 0;
 		SetEvent(replyEvent);
-		LeaveCriticalSection(&stateLock);
+		LeaveCriticalSection(&replyLock);
 		if (cfgLog > 1)
-			logf("  reply %s", h);
+			logMsg("  reply %s", h);
 		return;
 	}
-	LeaveCriticalSection(&stateLock);
-	logf("unsolicited frame %s", h);
+	LeaveCriticalSection(&replyLock);
+	logMsg("unsolicited frame %s", h);
 }
 
 static DWORD WINAPI rxLoop(LPVOID arg)
@@ -477,7 +220,7 @@ static DWORD WINAPI rxLoop(LPVOID arg)
 		WaitForSingleObject(rxNotify, 20);
 		DWORD avail = 0, got = 0;
 		if (ft.GetQueueStatus(dev, &avail) != 0) {
-			logf("FT_GetQueueStatus failed, cable unplugged?");
+			logMsg("FT_GetQueueStatus failed, cable unplugged?");
 			Sleep(100);
 			continue;
 		}
@@ -491,13 +234,13 @@ static DWORD WINAPI rxLoop(LPVOID arg)
 		int pos = 0;
 		while (have - pos >= 2) {
 			if (buf[pos] != FRAME_RX) {
-				logf("purge byte %02X", buf[pos]);
+				logMsg("purge byte %02X", buf[pos]);
 				pos++;
 				continue;
 			}
 			int len = buf[pos + 1];
 			if (len < 3 || len > 64) {
-				logf("bad frame length %d", len);
+				logMsg("bad frame length %d", len);
 				pos++;
 				continue;
 			}
@@ -518,8 +261,6 @@ static DWORD WINAPI rxLoop(LPVOID arg)
 
 /* Sends one host frame (checksum appended) and waits for the cable's reply.
  * Returns 1 = replied, -1 = written but no reply in time, 0 = write failed. */
-typedef void (*sentHook)(void *);
-
 static int transact(const unsigned char *body, int n, int timeoutMs, unsigned char *out, int *outLen,
 	sentHook sent, void *sentArg)
 {
@@ -527,28 +268,28 @@ static int transact(const unsigned char *body, int n, int timeoutMs, unsigned ch
 	DWORD w = 0;
 	memcpy(f, body, n);
 	f[n] = xorSum(f, n);
-	EnterCriticalSection(&stateLock);
+	EnterCriticalSection(&replyLock);
 	expectReply = 1;
 	ResetEvent(replyEvent);
-	LeaveCriticalSection(&stateLock);
+	LeaveCriticalSection(&replyLock);
 	if (ft.Write(dev, f, n + 1, &w) != 0 || w != (DWORD)n + 1) {
 		expectReply = 0;
-		logf("FT_Write failed");
+		logMsg("FT_Write failed");
 		return 0;
 	}
 	if (sent)
 		sent(sentArg);
 	if (WaitForSingleObject(replyEvent, timeoutMs) != WAIT_OBJECT_0) {
-		EnterCriticalSection(&stateLock);
+		EnterCriticalSection(&replyLock);
 		expectReply = 0;
-		LeaveCriticalSection(&stateLock);
+		LeaveCriticalSection(&replyLock);
 		return -1;
 	}
 	if (out && outLen) {
-		EnterCriticalSection(&stateLock);
+		EnterCriticalSection(&replyLock);
 		memcpy(out, reply, replyLen);
 		*outLen = replyLen;
-		LeaveCriticalSection(&stateLock);
+		LeaveCriticalSection(&replyLock);
 	}
 	return 1;
 }
@@ -560,13 +301,13 @@ static int command(const char *what, const unsigned char *body, int n)
 	EnterCriticalSection(&txLock);
 	int ok = transact(body, n, cfgCmdTimeout, NULL, NULL, NULL, NULL) == 1;
 	LeaveCriticalSection(&txLock);
-	logf("%s: %s-> %s", what, h, ok ? "ok" : "no reply");
+	logMsg("%s: %s-> %s", what, h, ok ? "ok" : "no reply");
 	return ok;
 }
 
 /* sent is called once the frame is on its way, before the cable's
  * acknowledgement, so a loopback echo is queued ahead of any ECU reply. */
-static int sendCan(unsigned long id, int ext, const unsigned char *data, int len, sentHook sent, void *sentArg)
+int tpSend(unsigned long id, int ext, const unsigned char *data, int len, sentHook sent, void *sentArg)
 {
 	unsigned char f[CAN_FRAME_LEN];
 	memset(f, 0, sizeof f);
@@ -586,11 +327,11 @@ static int sendCan(unsigned long id, int ext, const unsigned char *data, int len
 	f[8] = (unsigned char)len;
 	memcpy(f + 9, data, len);
 	EnterCriticalSection(&txLock);
-	EnterCriticalSection(&stateLock);
+	EnterCriticalSection(&replyLock);
 	f[17] = (unsigned char)frameCounter;
 	f[18] = (unsigned char)(frameCounter >> 8);
 	frameCounter++;
-	LeaveCriticalSection(&stateLock);
+	LeaveCriticalSection(&replyLock);
 	for (int i = 0; i < 16; i++)
 		f[3 + i] ^= sessionKey[i];
 	int ok = transact(f, CAN_FRAME_LEN - 1, cfgAckTimeout, NULL, NULL, sent, sentArg);
@@ -598,16 +339,16 @@ static int sendCan(unsigned long id, int ext, const unsigned char *data, int len
 	if (cfgLog > 1) {
 		char h[40];
 		hexs(h, sizeof h, data, len);
-		logf("TX %03lX [%d] %s%s", id, len, h, ok == 1 ? "" : ok ? " (no ack)" : " (write failed)");
+		logMsg("TX %03lX [%d] %s%s", id, len, h, ok == 1 ? "" : ok ? " (no ack)" : " (write failed)");
 	} else if (ok != 1) {
-		logf("TX %03lX: %s", id, ok ? "no ack from cable" : "write failed");
+		logMsg("TX %03lX: %s", id, ok ? "no ack from cable" : "write failed");
 	}
 	return ok;
 }
 
 /* ---------------- cable setup ---------------- */
 
-static long openCable(void)
+long tpOpen(void)
 {
 	DWORD n = 0;
 	if (!loadFtdi())
@@ -621,7 +362,7 @@ static long openCable(void)
 	}
 	int idx = -1;
 	for (DWORD i = 0; i < n; i++) {
-		logf("FTDI device %lu: '%s' serial '%s' flags 0x%lX", (unsigned long)i, list[i].Description,
+		logMsg("FTDI device %lu: '%s' serial '%s' flags 0x%lX", (unsigned long)i, list[i].Description,
 			list[i].SerialNumber, (unsigned long)list[i].Flags);
 		if (idx < 0 && ((cfgDescription[0] && !strcmp(list[i].Description, cfgDescription)) ||
 				(cfgSerial[0] && !strcmp(list[i].SerialNumber, cfgSerial))))
@@ -661,21 +402,19 @@ static long openCable(void)
 	int gotVer = transact(version, sizeof version, cfgCmdTimeout, r, &rl, NULL, NULL) == 1;
 	LeaveCriticalSection(&txLock);
 	if (!alive)
-		logf("no reply to A0; is the cable connected to the car (12 V)?");
-	if (!gotVer || rl < 5) {
-		long e = fail(ERR_DEVICE_NOT_CONNECTED, "cable does not answer; connect it to the car (12 V)");
-		return e;
-	}
+		logMsg("no reply to A0; is the cable connected to the car (12 V)?");
+	if (!gotVer || rl < 5)
+		return fail(ERR_DEVICE_NOT_CONNECTED, "cable does not answer; connect it to the car (12 V)");
 	fwMajor = r[3];
 	fwMinor = r[4];
-	logf("cable firmware %d.%02d", fwMajor, fwMinor);
+	logMsg("cable firmware %d.%02d", fwMajor, fwMinor);
 	if (fwMajor * 100 + fwMinor < cfgMinFirmware)
 		return fail(ERR_FAILED, "cable firmware %d.%02d too old, need %d.%02d", fwMajor, fwMinor,
 			cfgMinFirmware / 100, cfgMinFirmware % 100);
 	return STATUS_NOERROR;
 }
 
-static void closeCable(void)
+void tpClose(void)
 {
 	if (rxThread) {
 		stopping = 1;
@@ -697,8 +436,8 @@ static void closeCable(void)
 }
 
 /* CAN setup, with every mask and filter 0 so the MCP2515 accepts
- * all standard frames; J2534 filtering is done here. */
-static long configureCan(unsigned long baud)
+ * all standard frames; J2534 filtering is done by the core. */
+long tpSetBaud(unsigned long baud)
 {
 	unsigned char cnf1;
 	switch (baud) {
@@ -738,461 +477,18 @@ static long configureCan(unsigned long baud)
 	if (!ok)
 		return fail(ERR_FAILED, "cable did not accept the CAN setup");
 	hwBaud = baud;
-	logf("CAN running at %lu bit/s", baud);
+	logMsg("CAN running at %lu bit/s", baud);
 	return STATUS_NOERROR;
 }
 
-static channel *getChannel(unsigned long id)
+/* The cable cannot measure; it only answers when it has 12 V from the car. */
+long tpVoltage(unsigned long *mV)
 {
-	if (id < 1 || id > MAX_CHANNELS || !channels[id - 1].used)
-		return NULL;
-	return &channels[id - 1];
-}
-
-static void clearPeriodics(channel *c)
-{
-	for (int i = 0; i < MAX_PERIODIC; i++) {
-		periodic *p = &c->periodics[i];
-		if (p->used) {
-			DeleteTimerQueueTimer(timerQueue, p->timer, INVALID_HANDLE_VALUE);
-			p->used = 0;
-		}
-	}
-}
-
-typedef struct {
-	channel *c;
-	canmsg m;
-} echo;
-
-/* The VW layer waits for this echo ("TxDone") of each frame it sends. */
-static void queueEcho(void *arg)
-{
-	echo *e = arg;
-	e->m.timestamp = timestampUs();
-	EnterCriticalSection(&stateLock);
-	if (e->c->used)
-		enqueue(e->c, &e->m);
-	LeaveCriticalSection(&stateLock);
-}
-
-static long writeOne(channel *c, const PASSTHRU_MSG *m)
-{
-	if (m->ProtocolID != c->protocol)
-		return fail(ERR_MSG_PROTOCOL_ID, "message protocol %lu on channel protocol %lu", m->ProtocolID, c->protocol);
-	if (m->DataSize < 4 || m->DataSize > 12)
-		return fail(ERR_INVALID_MSG, "CAN message of %lu bytes", m->DataSize);
-	unsigned long id = (unsigned long)m->Data[0] << 24 | (unsigned long)m->Data[1] << 16 |
-		(unsigned long)m->Data[2] << 8 | m->Data[3];
-	int ext = (m->TxFlags & CAN_29BIT_ID) != 0;
-	echo e = {c, {0}};
-	e.m.id = id;
-	e.m.rxStatus = TX_MSG_TYPE | (ext ? CAN_29BIT_ID : 0);
-	e.m.len = (unsigned char)(m->DataSize - 4);
-	memcpy(e.m.data, m->Data + 4, e.m.len);
-	/* A missing acknowledgement from the cable is only logged; a failed USB
-	 * write is an error. */
-	if (!sendCan(id, ext, m->Data + 4, e.m.len, c->loopback ? queueEcho : NULL, &e))
-		return fail(ERR_DEVICE_NOT_CONNECTED, "USB write of frame 0x%lX failed", id);
+	*mV = cfgVoltage;
 	return STATUS_NOERROR;
 }
 
-static VOID CALLBACK periodicTick(PVOID arg, BOOLEAN fired)
+void tpFirmware(char *out, size_t cap)
 {
-	periodic *p = arg;
-	(void)fired;
-	if (p->used && opened)
-		writeOne(p->ch, &p->msg);
-}
-
-/* ---------------- J2534 API ---------------- */
-
-long API PassThruOpen(void *pName, unsigned long *pDeviceID)
-{
-	ENTER();
-	logf("PassThruOpen(%s)", pName ? (char *)pName : "NULL");
-	if (!pDeviceID)
-		LEAVE(fail(ERR_NULL_PARAMETER, "pDeviceID is NULL"));
-	if (opened)
-		LEAVE(fail(ERR_DEVICE_IN_USE, "device already open"));
-	long e = openCable();
-	if (e != STATUS_NOERROR) {
-		closeCable();
-		LEAVE(e);
-	}
-	if (!timerQueue)
-		timerQueue = CreateTimerQueue();
-	memset(channels, 0, sizeof channels);
-	opened = 1;
-	*pDeviceID = 1;
-	LEAVE(STATUS_NOERROR);
-}
-
-long API PassThruClose(unsigned long DeviceID)
-{
-	ENTER();
-	logf("PassThruClose(%lu)", DeviceID);
-	if (!opened || DeviceID != 1)
-		LEAVE(fail(ERR_INVALID_DEVICE_ID, "invalid device id %lu", DeviceID));
-	for (int i = 0; i < MAX_CHANNELS; i++) {
-		if (channels[i].used) {
-			clearPeriodics(&channels[i]);
-			CloseHandle(channels[i].rxEvent);
-			channels[i].used = 0;
-		}
-	}
-	opened = 0;
-	closeCable();
-	LEAVE(STATUS_NOERROR);
-}
-
-long API PassThruConnect(unsigned long DeviceID, unsigned long ProtocolID, unsigned long Flags, unsigned long Baudrate, unsigned long *pChannelID)
-{
-	ENTER();
-	logf("PassThruConnect(dev=%lu, protocol=0x%lX, flags=0x%lX, baud=%lu)", DeviceID, ProtocolID, Flags, Baudrate);
-	if (!opened || DeviceID != 1)
-		LEAVE(fail(ERR_INVALID_DEVICE_ID, "invalid device id %lu", DeviceID));
-	if (!pChannelID)
-		LEAVE(fail(ERR_NULL_PARAMETER, "pChannelID is NULL"));
-	if (ProtocolID != CAN && ProtocolID != CAN_PS)
-		LEAVE(fail(ERR_INVALID_PROTOCOL_ID, "protocol 0x%lX not supported (CAN only)", ProtocolID));
-	if (Flags & ~(CAN_29BIT_ID | CAN_ID_BOTH))
-		LEAVE(fail(ERR_INVALID_FLAGS, "flags 0x%lX", Flags));
-	int slot = -1;
-	for (int i = 0; i < MAX_CHANNELS; i++) {
-		if (channels[i].used && channels[i].protocol == ProtocolID)
-			LEAVE(fail(ERR_CHANNEL_IN_USE, "protocol 0x%lX already connected", ProtocolID));
-		if (channels[i].used && channels[i].baud != Baudrate)
-			LEAVE(fail(ERR_INVALID_BAUDRATE, "other channel runs at %lu", channels[i].baud));
-		if (!channels[i].used && slot < 0)
-			slot = i;
-	}
-	if (slot < 0)
-		LEAVE(fail(ERR_EXCEEDED_LIMIT, "no free channel"));
-	long e = configureCan(Baudrate);
-	if (e != STATUS_NOERROR)
-		LEAVE(e);
-	channel *c = &channels[slot];
-	EnterCriticalSection(&stateLock);
-	memset(c, 0, sizeof *c);
-	c->protocol = ProtocolID;
-	c->flags = Flags;
-	c->baud = Baudrate;
-	c->rxEvent = CreateEventA(NULL, FALSE, FALSE, NULL);
-	c->used = 1;
-	LeaveCriticalSection(&stateLock);
-	*pChannelID = slot + 1;
-	LEAVE(STATUS_NOERROR);
-}
-
-long API PassThruDisconnect(unsigned long ChannelID)
-{
-	ENTER();
-	logf("PassThruDisconnect(%lu)", ChannelID);
-	channel *c = getChannel(ChannelID);
-	if (!c)
-		LEAVE(fail(ERR_INVALID_CHANNEL_ID, "invalid channel %lu", ChannelID));
-	clearPeriodics(c);
-	EnterCriticalSection(&stateLock);
-	c->used = 0;
-	CloseHandle(c->rxEvent);
-	c->rxEvent = NULL;
-	LeaveCriticalSection(&stateLock);
-	LEAVE(STATUS_NOERROR);
-}
-
-long API PassThruReadMsgs(unsigned long ChannelID, PASSTHRU_MSG *pMsg, unsigned long *pNumMsgs, unsigned long Timeout)
-{
-	InitOnceExecuteOnce(&initOnce, init, NULL, NULL);
-	if (!pMsg || !pNumMsgs)
-		return fail(ERR_NULL_PARAMETER, "NULL parameter");
-	EnterCriticalSection(&stateLock);
-	channel *c = getChannel(ChannelID);
-	if (!c) {
-		LeaveCriticalSection(&stateLock);
-		*pNumMsgs = 0;
-		return fail(ERR_INVALID_CHANNEL_ID, "invalid channel %lu", ChannelID);
-	}
-	HANDLE ev = c->rxEvent;
-	unsigned long want = *pNumMsgs, got = 0;
-	DWORD start = GetTickCount();
-	for (;;) {
-		while (got < want && c->qHead != c->qTail) {
-			canmsg *m = &c->q[c->qHead];
-			PASSTHRU_MSG *o = &pMsg[got++];
-			memset(o, 0, offsetof(PASSTHRU_MSG, Data));
-			o->ProtocolID = c->protocol;
-			o->RxStatus = m->rxStatus;
-			o->Timestamp = m->timestamp;
-			o->DataSize = 4 + m->len;
-			o->ExtraDataIndex = o->DataSize;
-			o->Data[0] = (unsigned char)(m->id >> 24);
-			o->Data[1] = (unsigned char)(m->id >> 16);
-			o->Data[2] = (unsigned char)(m->id >> 8);
-			o->Data[3] = (unsigned char)m->id;
-			memcpy(o->Data + 4, m->data, m->len);
-			c->qHead = (c->qHead + 1) % RXQ_SIZE;
-		}
-		DWORD waited = GetTickCount() - start;
-		if (got >= want || !Timeout || waited >= Timeout)
-			break;
-		LeaveCriticalSection(&stateLock);
-		WaitForSingleObject(ev, Timeout - waited);
-		EnterCriticalSection(&stateLock);
-		if (!c->used)
-			break;
-	}
-	LeaveCriticalSection(&stateLock);
-	*pNumMsgs = got;
-	if (!got)
-		return ERR_BUFFER_EMPTY;
-	return got < want && Timeout ? ERR_TIMEOUT : STATUS_NOERROR;
-}
-
-long API PassThruWriteMsgs(unsigned long ChannelID, PASSTHRU_MSG *pMsg, unsigned long *pNumMsgs, unsigned long Timeout)
-{
-	InitOnceExecuteOnce(&initOnce, init, NULL, NULL);
-	(void)Timeout;
-	if (!pMsg || !pNumMsgs)
-		return fail(ERR_NULL_PARAMETER, "NULL parameter");
-	channel *c = getChannel(ChannelID);
-	if (!c) {
-		*pNumMsgs = 0;
-		return fail(ERR_INVALID_CHANNEL_ID, "invalid channel %lu", ChannelID);
-	}
-	unsigned long n = *pNumMsgs;
-	for (unsigned long i = 0; i < n; i++) {
-		long e = writeOne(c, &pMsg[i]);
-		if (e != STATUS_NOERROR) {
-			*pNumMsgs = i;
-			return e;
-		}
-	}
-	return STATUS_NOERROR;
-}
-
-long API PassThruStartPeriodicMsg(unsigned long ChannelID, PASSTHRU_MSG *pMsg, unsigned long *pMsgID, unsigned long TimeInterval)
-{
-	ENTER();
-	channel *c = getChannel(ChannelID);
-	if (!c)
-		LEAVE(fail(ERR_INVALID_CHANNEL_ID, "invalid channel %lu", ChannelID));
-	if (!pMsg || !pMsgID)
-		LEAVE(fail(ERR_NULL_PARAMETER, "NULL parameter"));
-	if (TimeInterval < 5 || TimeInterval > 65535)
-		LEAVE(fail(ERR_INVALID_TIME_INTERVAL, "interval %lu", TimeInterval));
-	if (pMsg->ProtocolID != c->protocol || pMsg->DataSize < 4 || pMsg->DataSize > 12)
-		LEAVE(fail(ERR_INVALID_MSG, "invalid periodic message"));
-	for (int i = 0; i < MAX_PERIODIC; i++) {
-		periodic *p = &c->periodics[i];
-		if (p->used)
-			continue;
-		p->msg = *pMsg;
-		p->ch = c;
-		p->used = 1;
-		if (!CreateTimerQueueTimer(&p->timer, timerQueue, periodicTick, p, TimeInterval, TimeInterval, WT_EXECUTEDEFAULT)) {
-			p->used = 0;
-			LEAVE(fail(ERR_FAILED, "CreateTimerQueueTimer failed"));
-		}
-		*pMsgID = i + 1;
-		logf("periodic %d every %lu ms", i + 1, TimeInterval);
-		LEAVE(STATUS_NOERROR);
-	}
-	LEAVE(fail(ERR_EXCEEDED_LIMIT, "too many periodic messages"));
-}
-
-long API PassThruStopPeriodicMsg(unsigned long ChannelID, unsigned long MsgID)
-{
-	ENTER();
-	channel *c = getChannel(ChannelID);
-	if (!c)
-		LEAVE(fail(ERR_INVALID_CHANNEL_ID, "invalid channel %lu", ChannelID));
-	if (MsgID < 1 || MsgID > MAX_PERIODIC || !c->periodics[MsgID - 1].used)
-		LEAVE(fail(ERR_INVALID_MSG_ID, "invalid periodic id %lu", MsgID));
-	periodic *p = &c->periodics[MsgID - 1];
-	DeleteTimerQueueTimer(timerQueue, p->timer, INVALID_HANDLE_VALUE);
-	p->used = 0;
-	LEAVE(STATUS_NOERROR);
-}
-
-long API PassThruStartMsgFilter(unsigned long ChannelID, unsigned long FilterType, PASSTHRU_MSG *pMaskMsg,
-	PASSTHRU_MSG *pPatternMsg, PASSTHRU_MSG *pFlowControlMsg, unsigned long *pFilterID)
-{
-	ENTER();
-	(void)pFlowControlMsg;
-	channel *c = getChannel(ChannelID);
-	if (!c)
-		LEAVE(fail(ERR_INVALID_CHANNEL_ID, "invalid channel %lu", ChannelID));
-	if (!pMaskMsg || !pPatternMsg || !pFilterID)
-		LEAVE(fail(ERR_NULL_PARAMETER, "NULL parameter"));
-	if (FilterType != PASS_FILTER && FilterType != BLOCK_FILTER)
-		LEAVE(fail(ERR_INVALID_FLAGS, "filter type %lu not supported on CAN", FilterType));
-	if (pMaskMsg->DataSize > 12 || pMaskMsg->DataSize != pPatternMsg->DataSize)
-		LEAVE(fail(ERR_INVALID_MSG, "filter size %lu/%lu", pMaskMsg->DataSize, pPatternMsg->DataSize));
-	EnterCriticalSection(&stateLock);
-	for (int i = 0; i < MAX_FILTERS; i++) {
-		filter *f = &c->filters[i];
-		if (f->used)
-			continue;
-		f->type = (int)FilterType;
-		f->size = pMaskMsg->DataSize;
-		memcpy(f->mask, pMaskMsg->Data, f->size);
-		memcpy(f->pattern, pPatternMsg->Data, f->size);
-		f->used = 1;
-		LeaveCriticalSection(&stateLock);
-		char hm[40], hp[40];
-		hexs(hm, sizeof hm, f->mask, f->size);
-		hexs(hp, sizeof hp, f->pattern, f->size);
-		logf("filter %d %s mask %s pattern %s", i + 1, FilterType == PASS_FILTER ? "pass" : "block", hm, hp);
-		*pFilterID = i + 1;
-		LEAVE(STATUS_NOERROR);
-	}
-	LeaveCriticalSection(&stateLock);
-	LEAVE(fail(ERR_EXCEEDED_LIMIT, "too many filters"));
-}
-
-long API PassThruStopMsgFilter(unsigned long ChannelID, unsigned long FilterID)
-{
-	ENTER();
-	channel *c = getChannel(ChannelID);
-	if (!c)
-		LEAVE(fail(ERR_INVALID_CHANNEL_ID, "invalid channel %lu", ChannelID));
-	if (FilterID < 1 || FilterID > MAX_FILTERS || !c->filters[FilterID - 1].used)
-		LEAVE(fail(ERR_INVALID_FILTER_ID, "invalid filter %lu", FilterID));
-	EnterCriticalSection(&stateLock);
-	c->filters[FilterID - 1].used = 0;
-	LeaveCriticalSection(&stateLock);
-	LEAVE(STATUS_NOERROR);
-}
-
-long API PassThruSetProgrammingVoltage(unsigned long DeviceID, unsigned long PinNumber, unsigned long Voltage)
-{
-	ENTER();
-	(void)DeviceID; (void)PinNumber; (void)Voltage;
-	LEAVE(fail(ERR_NOT_SUPPORTED, "programming voltage not supported"));
-}
-
-long API PassThruReadVersion(unsigned long DeviceID, char *pFirmwareVersion, char *pDllVersion, char *pApiVersion)
-{
-	ENTER();
-	(void)DeviceID;
-	if (!pFirmwareVersion || !pDllVersion || !pApiVersion)
-		LEAVE(fail(ERR_NULL_PARAMETER, "NULL parameter"));
-	snprintf(pFirmwareVersion, 80, "%d.%02d", fwMajor, fwMinor);
-	snprintf(pDllVersion, 80, "VASMask HEX-V2 " DLL_VERSION);
-	snprintf(pApiVersion, 80, "04.04");
-	LEAVE(STATUS_NOERROR);
-}
-
-long API PassThruGetLastError(char *pErrorDescription)
-{
-	InitOnceExecuteOnce(&initOnce, init, NULL, NULL);
-	if (!pErrorDescription)
-		return ERR_NULL_PARAMETER;
-	snprintf(pErrorDescription, 80, "%s", lastError);
-	return STATUS_NOERROR;
-}
-
-static long config(channel *c, SCONFIG *p, int set)
-{
-	switch (p->Parameter) {
-	case DATA_RATE:
-		if (!set) {
-			p->Value = c->baud;
-			return STATUS_NOERROR;
-		}
-		for (int i = 0; i < MAX_CHANNELS; i++)
-			if (channels[i].used && &channels[i] != c && channels[i].baud != p->Value)
-				return fail(ERR_INVALID_BAUDRATE, "other channel runs at %lu", channels[i].baud);
-		long e = configureCan(p->Value);
-		if (e == STATUS_NOERROR)
-			c->baud = p->Value;
-		return e;
-	case LOOPBACK:
-		if (set)
-			c->loopback = p->Value != 0;
-		else
-			p->Value = c->loopback;
-		return STATUS_NOERROR;
-	case BIT_SAMPLE_POINT:
-		if (!set)
-			p->Value = 62; /* 16 TQ, sample after 10 */
-		return STATUS_NOERROR;
-	case SYNC_JUMP_WIDTH:
-		if (!set)
-			p->Value = 1;
-		return STATUS_NOERROR;
-	case J1962_PINS:
-		/* CAN high/low are always pins 6 and 14 on this cable. */
-		if (set && p->Value && p->Value != 0x060E)
-			return fail(ERR_INVALID_IOCTL_VALUE, "pins 0x%lX, only 6/14 (0x060E)", p->Value);
-		if (!set)
-			p->Value = 0x060E;
-		return STATUS_NOERROR;
-	case CAN_MIXED_FORMAT:
-		if (!set)
-			p->Value = 0;
-		return STATUS_NOERROR;
-	}
-	return fail(ERR_NOT_SUPPORTED, "config parameter 0x%lX", p->Parameter);
-}
-
-long API PassThruIoctl(unsigned long ChannelID, unsigned long IoctlID, void *pInput, void *pOutput)
-{
-	ENTER();
-	logf("PassThruIoctl(%lu, 0x%lX)", ChannelID, IoctlID);
-	if (!opened)
-		LEAVE(fail(ERR_DEVICE_NOT_CONNECTED, "device not open"));
-	switch (IoctlID) {
-	case READ_VBATT:
-	case READ_PIN_VOLTAGE:
-		/* The cable cannot measure; it only answers when it has 12 V from the car. */
-		if (!pOutput)
-			LEAVE(fail(ERR_NULL_PARAMETER, "NULL output"));
-		*(unsigned long *)pOutput = cfgVoltage;
-		LEAVE(STATUS_NOERROR);
-	case READ_PROG_VOLTAGE:
-		if (!pOutput)
-			LEAVE(fail(ERR_NULL_PARAMETER, "NULL output"));
-		*(unsigned long *)pOutput = 0;
-		LEAVE(STATUS_NOERROR);
-	case GET_DEVICE_INFO:
-		LEAVE(fail(ERR_NOT_SUPPORTED, "GET_DEVICE_INFO not supported"));
-	}
-	channel *c = getChannel(ChannelID);
-	if (!c)
-		LEAVE(fail(ERR_INVALID_CHANNEL_ID, "invalid channel %lu", ChannelID));
-	switch (IoctlID) {
-	case GET_CONFIG:
-	case SET_CONFIG: {
-		SCONFIG_LIST *l = pInput;
-		if (!l || (l->NumOfParams && !l->ConfigPtr))
-			LEAVE(fail(ERR_NULL_PARAMETER, "NULL config list"));
-		for (unsigned long i = 0; i < l->NumOfParams; i++) {
-			long e = config(c, &l->ConfigPtr[i], IoctlID == SET_CONFIG);
-			logf("  %s 0x%lX = %lu -> 0x%lX", IoctlID == SET_CONFIG ? "SET" : "GET", l->ConfigPtr[i].Parameter,
-				l->ConfigPtr[i].Value, (unsigned long)e);
-			if (e != STATUS_NOERROR)
-				LEAVE(e);
-		}
-		LEAVE(STATUS_NOERROR);
-	}
-	case CLEAR_TX_BUFFER:
-		LEAVE(STATUS_NOERROR);
-	case CLEAR_RX_BUFFER:
-		EnterCriticalSection(&stateLock);
-		c->qHead = c->qTail = 0;
-		LeaveCriticalSection(&stateLock);
-		LEAVE(STATUS_NOERROR);
-	case CLEAR_PERIODIC_MSGS:
-		clearPeriodics(c);
-		LEAVE(STATUS_NOERROR);
-	case CLEAR_MSG_FILTERS:
-		EnterCriticalSection(&stateLock);
-		for (int i = 0; i < MAX_FILTERS; i++)
-			c->filters[i].used = 0;
-		LeaveCriticalSection(&stateLock);
-		LEAVE(STATUS_NOERROR);
-	}
-	LEAVE(fail(ERR_INVALID_IOCTL_ID, "ioctl 0x%lX not supported", IoctlID));
+	snprintf(out, cap, "%d.%02d", fwMajor, fwMinor);
 }

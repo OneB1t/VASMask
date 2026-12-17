@@ -589,14 +589,14 @@ func runScan(log func(string, ...any)) string {
 	log("  (%d other USB device(s) skipped)", others)
 	summary = append(summary, fmt.Sprintf("%d USB", len(usb)))
 
-	if _, err := os.Stat(filepath.Join(exeDir, "hexcan", "hexcan_test.exe")); err == nil {
+	if _, err := os.Stat(filepath.Join(exeDir, hexDrv.dir, hexDrv.tool)); err == nil {
 		log("== FTDI devices, HEX protocol ping (Ross-Tech cables) ==")
-		out, _ := runHexcanTool("-detect")
+		out, _ := hexDrv.runTool("-detect")
 		ftdi, errText := parseDetect(out)
 		if errText != "" {
 			log("  %s", errText)
 		}
-		minFw, _ := strconv.Atoi(iniGet(hexcanIni(), "hexcan", "MinFirmware", "196"))
+		minFw, _ := strconv.Atoi(iniGet(hexDrv.ini(), "hexcan", "MinFirmware", "196"))
 		hex := 0
 		for _, d := range ftdi {
 			model, verdict := rossTechModel(d, minFw)
@@ -618,7 +618,7 @@ func runScan(log func(string, ...any)) string {
 	for _, p := range ports {
 		log("  %s  %s  %s", p.port, p.name, p.via)
 		log("      %s", p.result)
-		if strings.HasPrefix(p.result, "ELM") || strings.HasPrefix(p.result, "OBDLink") {
+		if p.baud != 0 {
 			elm++
 		}
 	}

@@ -19,12 +19,21 @@ rm -f dist/x86/*.lib dist/x86/*.pdb dist/*.lib dist/*.pdb
 # 32-bit protocol layer) for the 64-bit VW D-PDU API path.
 mkdir -p dist/hexcan
 "$ZIG" cc -target x86-windows-gnu -O2 -shared -Wall \
-	-o dist/hexcan/VASMask_HEXCAN.dll hexcan/hexcan_j2534.c hexcan/hexcan.def
+	-o dist/hexcan/VASMask_HEXCAN.dll hexcan/hexcan_j2534.c j2534/j2534_core.c hexcan/hexcan.def
 "$ZIG" cc -target x86-windows-gnu -O2 -Wall \
 	-o dist/hexcan/hexcan_test.exe hexcan/test/hexcan_test.c
 rm -f dist/hexcan/*.lib dist/hexcan/*.pdb
 cp hexcan/PROTOCOL.md dist/hexcan/
 [ -f dist/hexcan/hexcan.ini ] || cp hexcan/hexcan.ini dist/hexcan/
+
+# iCar / ELM327 J2534 driver (experimental), same core, 32-bit for the same reason.
+mkdir -p dist/elmcan
+"$ZIG" cc -target x86-windows-gnu -O2 -shared -Wall \
+	-o dist/elmcan/VASMask_ELMCAN.dll elmcan/elmcan_j2534.c j2534/j2534_core.c elmcan/elmcan.def
+"$ZIG" cc -target x86-windows-gnu -O2 -Wall -DELMCAN \
+	-o dist/elmcan/elmcan_test.exe hexcan/test/hexcan_test.c
+rm -f dist/elmcan/*.lib dist/elmcan/*.pdb
+[ -f dist/elmcan/elmcan.ini ] || cp elmcan/elmcan.ini dist/elmcan/
 
 [ -f dist/x86/vas6154shim.ini ] || cp shim/vas6154shim.ini dist/x86/
 [ -f dist/vas6154shim.ini ] || cp shim/vas6154shim64.ini dist/vas6154shim.ini

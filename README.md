@@ -28,20 +28,21 @@ in [hexcan/PROTOCOL.md](hexcan/PROTOCOL.md). The VW D-PDU API lists the driver a
 a J2534 module and runs ISO-TP, TP2.0 and TP1.6 over it itself. The shim reports
 it as a VAS6154A, because `MatchName=VAS5054|HEX-V2`.
 
-In `VAS6154Mask64.exe`:
+In `VAS6154Mask64.exe`, section "HEX-V2 cable":
 
-1. **Use HEX-V2 cable** registers the driver under
+1. **Detect HEX-V2 cable** lists every FTDI device, pings each with the cable's
+   frames and writes the one you pick into `hexcan.ini`. Clones report many
+   different USB names and serials.
+2. **Run HEX-V2 test** (ignition on) sends TesterPresent to the engine ECU
+   (0x7E0) and shows its replies.
+3. **Use HEX-V2 cable as VAS6154** registers the driver under
    `HKLM\SOFTWARE\WOW6432Node\PassThruSupport.04.04\VASMask HEX-V2` and adds
    `HEX-V2` to `MatchName`.
-2. **Switch HEX-V2 to dumb mode** switches the cable now (ping, firmware check,
-   MCP2515 setup, session start) and reports what it sees on the bus. The driver
-   repeats this switch on every connect; the mode is not stored in the cable.
-3. **Detect cable** lists every FTDI device, pings each with the cable's
-   frames and writes the one you pick into `hexcan.ini`. Use it when the driver
-   does not find your cable: clones report many different USB names and serials.
-4. **Run HEX-V2 test** (ignition on) sends TesterPresent to the engine ECU
-   (0x7E0) and shows its replies.
-5. **Install into ODIS + ContiTool**, then **Run test**.
+4. In the ODIS section: **Install into ODIS + ContiTool**, then **Run test**.
+
+**Switch HEX-V2 to dumb mode** switches the cable now (ping, firmware check,
+MCP2515 setup, session start) and reports what it sees on the bus. The driver
+repeats this switch on every connect; the mode is not stored in the cable.
 
 Limits: CAN only, at 500, 250, 125 or 100 kbit/s, standard 11-bit ids on
 receive. Cable firmware 1.96 or newer; it must be on the car (12 V). The battery
@@ -52,6 +53,40 @@ first: only one program can open the cable at a time.
 `hexcan\hexcan_test.exe` checks the cable on its own: it sends TesterPresent to
 0x7E0 (`hexcan_test 710` for the gateway) and prints the replies. The driver
 writes `hexcan.log` next to itself (`Log=2` also logs every CAN frame).
+
+## ELM327 dongle as VAS6154 (64-bit, experimental)
+
+An ELM327 dongle on a COM port can stand in the same way: a Vgate iCar Pro Bluetooth,
+another Bluetooth or USB ELM327 (v1.4b or newer), or an OBDLink. WiFi and BLE-only
+dongles are not supported (no COM port). `elmcan\VASMask_ELMCAN.dll` is a J2534 (04.04,
+raw CAN) driver that shares the HEX-V2 driver's J2534 layer (`j2534\`) and drives the
+dongle with AT commands:
+
+- idle: `ATMA` (monitor all) reports every frame on the bus;
+- send: a space stops `ATMA`, `ATSH` sets the id when it changes, the data bytes are
+  sent as hex, the dongle prints the replies for `ResponseTimeout`, then `ATMA` runs again;
+- setup: `ATCAF0` (raw frames: the VW D-PDU API does ISO-TP/TP2.0 itself), `ATCFC0`,
+  `ATCSM0` (the dongle acknowledges frames while monitoring), `ATPB`/`ATSPB` for the bit rate.
+
+In `VAS6154Mask64.exe`, section "ELM327 dongle" (dongle in the car, ignition on):
+
+1. **Find ELM327 dongle**: pair a Bluetooth dongle in Windows first (PIN usually 1234
+   or 0000). It probes every COM port, shows which one answers as ELM327 and whether it
+   takes the commands the driver needs (many clones do not), and writes the port you
+   pick into `elmcan.ini`.
+2. **Run ELM327 test** sends TesterPresent to 0x7E0 and shows the replies.
+3. **Use ELM327 dongle as VAS6154** registers the driver under
+   `HKLM\SOFTWARE\WOW6432Node\PassThruSupport.04.04\VASMask ELM327` and adds
+   `VASMask ELM327` to `MatchName`.
+4. In the ODIS section: **Install into ODIS + ContiTool**, then **Run test**.
+
+Limits: an ELM327 is a command/response device, not a CAN adapter. Every frame sent
+costs a few Bluetooth round trips (tens of ms), frames that arrive while the dongle
+switches between sending and monitoring can be lost, and an `ATMA` buffer overflow
+drops frames. UDS over ISO-TP is the best case; TP2.0 (older VAG ECUs) and long
+transfers may time out. CAN only, 500/250/125/100 kbit/s. The battery voltage is
+measured (`ATRV`, cached 5 s). `elmcan\elmcan.log` next to the driver (`Log=2` also
+logs every frame and dongle line); `elmcan\elmcan_test.exe` runs the test without the GUI.
 
 ## Settings and version overrides
 
@@ -90,8 +125,8 @@ version of the 64-bit shim DLL (31.1, for ContiTool) is set at build time in `sh
 4. COM ports: USB serial ports are probed for an ELM327/OBDLink (`ATZ`, `ATI`, `AT@1`,
    `STI` at 38400/115200/9600 baud). Bluetooth and built-in ports are listed, not opened.
 
-Only HEX cables can be driven by the HEX-V2 driver, and J2534 interfaces by the VW
-D-PDU API. Everything else is only reported. `VAS6154Mask64.exe -scan report.txt` runs the scan without the GUI.
+Only HEX cables can be driven by the HEX-V2 driver, ELM327 dongles by the experimental
+ELM327 driver, and J2534 interfaces by the VW D-PDU API. Everything else is only reported. `VAS6154Mask64.exe -scan report.txt` runs the scan without the GUI.
 
 ## Requirements
 

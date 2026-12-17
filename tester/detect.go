@@ -1,16 +1,19 @@
 package main
 
 import (
-	"path/filepath"
+	"errors"
 	"strings"
 	"syscall"
 	"unsafe"
 )
 
-// "Detect cable" window: lists every FTDI device (through the 32-bit test tool,
-// which uses the same FTD2XX library as the driver), pings each with the cable's
-// A0/02 frames and writes the chosen one into hexcan.ini, so the driver opens
-// exactly that device. HEX-V2 clones report many different names and serials.
+// Finder window, one per driver:
+//   - "Detect cable" (HEX-V2) lists every FTDI device (through the 32-bit test tool,
+//     which uses the same FTD2XX library as the driver), pings each with the cable's
+//     A0/02 frames and writes the chosen one into hexcan.ini. HEX-V2 clones report
+//     many different names and serials.
+//   - "Find ELM327 dongle" probes every COM port, Bluetooth ones too, for an ELM327
+//     that takes raw CAN and writes the chosen port into elmcan.ini.
 
 const (
 	idDetAgain = 201
@@ -28,9 +31,22 @@ const (
 	wsCaption           = 0x00C00000
 	wsThickFrame        = 0x00040000
 	detectClass         = "VAS6154MaskDetect"
-	detectWindowW       = 760
+	detectWindowW       = 860
 	detectWindowH       = 420
 )
+
+// detItem is one line of the finder's list.
+type detItem struct {
+	line    string
+	current bool // what the driver uses now
+	good    bool // answered as the right device: selected over current
+}
+
+type finder struct {
+	title, working string
+	find           func() (items []detItem, info string) // runs off the GUI thread
+	use            func(i int) (status string, err error)
+}
 
 type ftdiDevice struct {
 	index, description, serial, result string
@@ -45,11 +61,20 @@ var (
 	detWnd, detInfo uintptr
 	detList         uintptr
 	detButtons      [3]uintptr
-	detDevices      []ftdiDevice
 	detClassOK      bool
+	detFinder       *finder
 )
 
-func hexcanIni() string { return filepath.Join(exeDir, "hexcan", "hexcan.ini") }
+// ---------------- HEX-V2 cable ----------------
+
+var hexFinder = &finder{
+	title:   "Detect HEX-V2 cable",
+	working: "Detecting: each FTDI device gets the HEX cable's ping (close VCDS and ODIS first)...",
+	find:    findHex,
+	use:     useHex,
+}
+
+var hexDevices []ftdiDevice
 
 // parseDetect reads the "-detect" output of hexcan_test.exe.
 func parseDetect(out string) (devs []ftdiDevice, errText string) {
@@ -71,11 +96,132 @@ func parseDetect(out string) (devs []ftdiDevice, errText string) {
 
 // isCurrent: the device the driver opens with the current hexcan.ini.
 func (d ftdiDevice) isCurrent() bool {
-	ini := hexcanIni()
+	ini := hexDrv.ini()
 	desc := iniGet(ini, "hexcan", "Description", "Ross-Tech HEX-USB")
 	serial := iniGet(ini, "hexcan", "Serial", "RT000001")
 	return (desc != "" && d.description == desc) || (serial != "" && d.serial == serial)
 }
+
+func findHex() ([]detItem, string) {
+	out, _ := hexDrv.runTool("-detect")
+	devs, errText := parseDetect(out)
+	hexDevices = devs
+	var items []detItem
+	n := 0
+	for _, d := range devs {
+		good := strings.HasPrefix(d.result, "HEX")
+		if good {
+			n++
+		}
+		items = append(items, detItem{line: d.description + "   serial " + d.serial + "   -> " + d.result,
+			current: d.isCurrent(), good: good})
+	}
+	logLine("Detect cable: %d FTDI device(s)%s", len(devs), map[bool]string{true: ": " + errText, false: ""}[errText != ""])
+	for _, d := range devs {
+		logLine("  [%s] %q serial %q: %s", d.index, d.description, d.serial, d.result)
+	}
+	switch {
+	case errText != "":
+		return items, errText
+	case len(devs) == 0:
+		return items, "No FTDI device found. Plug in the cable and press \"Search again\"."
+	}
+	return items, "Found " + itoa(len(devs)) + " FTDI device(s), " + itoa(n) + " answered as HEX cable. " +
+		"\"> \" = the one the driver uses now. A cable answers only on the car (12 V)."
+}
+
+// useHex writes the device into hexcan.ini: by serial number when it has one
+// (unique), else by description.
+func useHex(i int) (string, error) {
+	d := hexDevices[i]
+	desc, serial := "", d.serial
+	if serial == "" {
+		desc = d.description
+	}
+	ini := hexDrv.ini()
+	err := iniSet(ini, "hexcan", "Description", desc)
+	if err == nil {
+		err = iniSet(ini, "hexcan", "Serial", serial)
+	}
+	if err != nil {
+		return "", err
+	}
+	what := "serial " + serial
+	if serial == "" {
+		what = "description " + desc
+	}
+	logLine("HEX-V2: driver now uses the FTDI device with %s (%s).", what, ini)
+	return "HEX-V2 cable set: " + d.description + " (" + what + "). Next: \"Run HEX-V2 test\".", nil
+}
+
+// ---------------- ELM327 dongle ----------------
+
+var elmFinder = &finder{
+	title: "Find ELM327 dongle",
+	working: "Searching every COM port for an ELM327 (Bluetooth ports connect to the device: up to 25 s). " +
+		"Pair the dongle in Windows first, plug it into the car, close other OBD programs...",
+	find: findELM,
+	use:  useELM,
+}
+
+var elmPorts []serialPort
+
+func findELM() ([]detItem, string) {
+	ports := findELMPorts()
+	elmPorts = ports
+	cur := iniGet(elmDrv.ini(), "elmcan", "Port", "")
+	var items []detItem
+	found, usable := 0, 0
+	logLine("Find ELM327 dongle: %d COM port(s)", len(ports))
+	for _, p := range ports {
+		if p.baud != 0 {
+			found++
+		}
+		if p.rawCAN {
+			usable++
+		}
+		name := p.name
+		if p.enum == "BTHENUM" {
+			name = "Bluetooth: " + name
+		}
+		items = append(items, detItem{line: p.port + "  " + name + "   -> " + p.result,
+			current: strings.EqualFold(p.port, cur), good: p.rawCAN})
+		logLine("  %s  %s  %s: %s", p.port, p.name, p.via, p.result)
+	}
+	switch {
+	case len(ports) == 0:
+		return items, "No COM port. Pair the dongle in Windows (Bluetooth, PIN usually 1234 or 0000) or plug in the USB one, then \"Search again\"."
+	case found == 0:
+		return items, "No ELM327 answered. Is it plugged into the car (it needs 12 V) and paired? " +
+			"A Bluetooth dongle has two COM ports: only the Outgoing one answers."
+	case usable == 0:
+		return items, "An ELM327 answered but rejects commands the driver needs (clone firmware): it cannot work as VAS6154."
+	}
+	return items, "Found " + itoa(found) + " ELM327, " + itoa(usable) + " usable. Select it and press \"Use selected\". " +
+		"\"> \" = the port the driver uses now."
+}
+
+func useELM(i int) (string, error) {
+	p := elmPorts[i]
+	if p.baud == 0 {
+		return "", errors.New("No ELM327 answered on " + p.port + ": select a line that says ELM327.")
+	}
+	ini := elmDrv.ini()
+	err := iniSet(ini, "elmcan", "Port", p.port)
+	if err == nil {
+		err = iniSet(ini, "elmcan", "Baud", itoa(int(p.baud)))
+	}
+	if err != nil {
+		return "", err
+	}
+	logLine("ELM327: driver now uses %s at %d baud (%s).", p.port, p.baud, ini)
+	if !p.rawCAN {
+		return "ELM327 set to " + p.port + ", but it rejects commands the driver needs; the test will likely fail.", nil
+	}
+	return "ELM327 set to " + p.port + ". Next: \"2. Run ELM327 test\" (in the car, ignition on).", nil
+}
+
+// ---------------- window ----------------
 
 func detInfoText(s string) {
 	pSetWindowTextW.Call(detInfo, uintptr(unsafe.Pointer(u16(s))))
@@ -95,29 +241,27 @@ func runDetect() {
 	if !busy.TryLock() {
 		return
 	}
+	f := detFinder
 	detEnable(false)
 	enableButtons(false)
 	pSendMessageW.Call(detList, lbResetContent, 0, 0)
-	detInfoText("Detecting: each FTDI device gets the HEX cable's ping (close VCDS and ODIS first)...")
+	detInfoText(f.working)
 	go func() {
 		defer func() { detEnable(true); enableButtons(true); busy.Unlock() }()
-		out, _ := runHexcanTool("-detect")
-		devs, errText := parseDetect(out)
-		detDevices = devs
+		items, info := f.find()
 		pick := -1
-		for i, d := range devs {
+		for i, it := range items {
 			mark := "  "
-			if d.isCurrent() {
+			if it.current {
 				mark = "> "
 				if pick < 0 {
 					pick = i
 				}
 			}
-			line := mark + d.description + "   serial " + d.serial + "   -> " + d.result
-			pSendMessageW.Call(detList, lbAddString, 0, uintptr(unsafe.Pointer(u16(line))))
+			pSendMessageW.Call(detList, lbAddString, 0, uintptr(unsafe.Pointer(u16(mark+it.line))))
 		}
-		for i, d := range devs { // a cable that answered beats the configured one
-			if strings.HasPrefix(d.result, "HEX") {
+		for i, it := range items { // a device that answered beats the configured one
+			if it.good {
 				pick = i
 				break
 			}
@@ -125,25 +269,7 @@ func runDetect() {
 		if pick >= 0 {
 			pSendMessageW.Call(detList, lbSetCurSel, uintptr(pick), 0)
 		}
-		switch {
-		case errText != "":
-			detInfoText(errText)
-		case len(devs) == 0:
-			detInfoText("No FTDI device found. Plug in the cable and press \"Detect again\".")
-		default:
-			n := 0
-			for _, d := range devs {
-				if strings.HasPrefix(d.result, "HEX") {
-					n++
-				}
-			}
-			detInfoText("Found " + itoa(len(devs)) + " FTDI device(s), " + itoa(n) + " answered as HEX cable. " +
-				"\"> \" = the one the driver uses now. A cable answers only on the car (12 V).")
-		}
-		logLine("Detect cable: %d FTDI device(s)%s", len(devs), map[bool]string{true: ": " + errText, false: ""}[errText != ""])
-		for _, d := range devs {
-			logLine("  [%s] %q serial %q: %s", d.index, d.description, d.serial, d.result)
-		}
+		detInfoText(info)
 	}()
 }
 
@@ -158,35 +284,20 @@ func itoa(n int) string {
 	return string(b)
 }
 
-// useSelected writes the selected device into hexcan.ini: by serial number when it
-// has one (unique), else by description.
 func useSelected() {
 	sel, _, _ := pSendMessageW.Call(detList, lbGetCurSel, 0, 0)
 	i := int(int32(sel))
-	if i < 0 || i >= len(detDevices) {
+	n, _, _ := pSendMessageW.Call(detList, 0x018B, 0, 0) // LB_GETCOUNT
+	if i < 0 || i >= int(n) {
 		detInfoText("Select a device first.")
 		return
 	}
-	d := detDevices[i]
-	desc, serial := "", d.serial
-	if serial == "" {
-		desc = d.description
-	}
-	ini := hexcanIni()
-	err := iniSet(ini, "hexcan", "Description", desc)
-	if err == nil {
-		err = iniSet(ini, "hexcan", "Serial", serial)
-	}
+	status, err := detFinder.use(i)
 	if err != nil {
-		detInfoText("Cannot write " + ini + ": " + err.Error())
+		detInfoText(err.Error())
 		return
 	}
-	what := "serial " + serial
-	if serial == "" {
-		what = "description " + desc
-	}
-	logLine("HEX-V2: driver now uses the FTDI device with %s (%s).", what, ini)
-	setStatus("HEX-V2 cable set: "+d.description+" ("+what+"). Press \"Run HEX-V2 test\".", 0x208020)
+	setStatus(status, 0x208020)
 	pDestroyWindow.Call(detWnd)
 }
 
@@ -227,12 +338,13 @@ func detWndProc(hwnd uintptr, m uint32, wp, lp uintptr) uintptr {
 	return r
 }
 
-// showDetect opens the "Detect cable" window (or brings it up) and starts a detection.
-func showDetect() {
+// showDetect opens the finder window of f and starts a search.
+func showDetect(f *finder) {
 	uiFont, monoFont := guiFont, guiMono
 	if detWnd != 0 {
 		return
 	}
+	detFinder = f
 	hInst, _, _ := pGetModuleHandleW.Call(0)
 	if !detClassOK {
 		cursor, _, _ := pLoadCursorW.Call(0, 32512)
@@ -248,7 +360,7 @@ func showDetect() {
 		detClassOK = true
 	}
 	detWnd, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16(detectClass))),
-		uintptr(unsafe.Pointer(u16("Detect HEX-V2 cable"))), wsPopupWindow|wsCaption|wsThickFrame|wsVisible,
+		uintptr(unsafe.Pointer(u16(f.title))), wsPopupWindow|wsCaption|wsThickFrame|wsVisible,
 		0x80000000, 0x80000000, detectWindowW, detectWindowH, hwndMain, 0, hInst, 0)
 	detInfo, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))), 0,
 		wsChild|wsVisible, 0, 0, 0, 0, detWnd, 0, hInst, 0)
@@ -256,7 +368,7 @@ func showDetect() {
 	detList, _, _ = pCreateWindowExW.Call(0x200, uintptr(unsafe.Pointer(u16("LISTBOX"))), 0,
 		wsChild|wsVisible|wsVScroll|lbsNotify|lbsNoIntegralHeight, 0, 0, 0, 0, detWnd, 0, hInst, 0)
 	pSendMessageW.Call(detList, wmSetFont, monoFont, 1)
-	for i, l := range []string{"Detect again", "Use selected", "Close"} {
+	for i, l := range []string{"Search again", "Use selected", "Close"} {
 		detButtons[i], _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("BUTTON"))),
 			uintptr(unsafe.Pointer(u16(l))), wsChild|wsVisible, 0, 0, 0, 0, detWnd, uintptr(idDetAgain+i), hInst, 0)
 		pSendMessageW.Call(detButtons[i], wmSetFont, uiFont, 1)
