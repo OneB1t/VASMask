@@ -540,10 +540,7 @@ func main() {
 	if hexDrv.available() {
 		title = "VAS6154 Mask v" + version + " for VAS5054A, HEX-V2 and ELM327 (" + plat.name + ")"
 	}
-	winH := 840
-	if hexDrv.available() || elmDrv.available() {
-		winH = 960 // room for the live statistics panel under the log
-	}
+	winH := 960 // room for the live statistics panel under the log
 	hwndMain, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("VAS6154Mask"))),
 		uintptr(unsafe.Pointer(u16(title))), wsOverlappedWin|wsVisible,
 		0x80000000, 0x80000000, 1000, uintptr(winH), 0, 0, hInst, 0)
@@ -599,7 +596,7 @@ func main() {
 		0, 0, 0, 0, hwndMain, 0, hInst, 0)
 	pSendMessageW.Call(hwndLog, wmSetFont, monoFont, 1)
 	pSendMessageW.Call(hwndLog, 0x00C5, 0, 0) // EM_LIMITTEXT: no limit
-	createStatsPanel(hInst, uiFont, monoFont, control)
+	createStatsPanel(hInst, monoFont, control)
 
 	var rc [4]int32
 	pGetClientRect.Call(hwndMain, uintptr(unsafe.Pointer(&rc)))

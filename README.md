@@ -128,11 +128,21 @@ version of the 64-bit shim DLL (31.1, for ContiTool) is set at build time in `sh
 Only HEX cables can be driven by the HEX-V2 driver, ELM327 dongles by the experimental
 ELM327 driver, and J2534 interfaces by the VW D-PDU API. Everything else is only reported. `VAS6154Mask64.exe -scan report.txt` runs the scan without the GUI.
 
-## Live CAN statistics
+## Live statistics
 
-Under the log (64-bit), a panel shows what the HEX-V2 and ELM327 drivers are doing while
-ODIS, ContiTool or a test uses them, refreshed every second. For the last second, and in
-total with the peaks since the driver was opened or since **Clear statistics**:
+Under the log, a panel shows what the interfaces are doing while ODIS, ContiTool or a test
+uses them, refreshed every second: for the last second, and in total with the peaks since
+the interface was opened or since **Clear statistics**.
+
+**Every interface, the VAS5054A included** (32- and 64-bit): the VAS6154 shim counts the
+diagnostic messages that pass through the D-PDU API. It sees whole requests and their
+results, not the CAN frames below them (those stay inside the Softing or VW driver):
+
+- requests and responses, and their bytes with the average message size;
+- response time: from the request to its first result, average and peak;
+- refused requests (the D-PDU API did not take them) and error events (for example timeouts).
+
+**HEX-V2 and ELM327** (64-bit), in addition, per CAN frame from their J2534 driver:
 
 - frames sent and received, and bytes sent and received with the average frame size
   (data bytes per frame);
@@ -144,10 +154,11 @@ total with the peaks since the driver was opened or since **Clear statistics**:
 - send time: how long a `PassThruWriteMsgs` frame takes, average and peak (an ELM327
   needs several AT commands per frame, so this is where it is slow).
 
-**Clear statistics** restarts the totals and peaks in the window; the driver keeps counting.
-The driver writes its numbers to `hexcan\hexcan.stats` / `elmcan\elmcan.stats` once a second
-while it is open, and once more when it is closed. The panel marks them as not updated
-when the program using the driver has ended.
+**Clear statistics** restarts the totals and peaks in the window; the interfaces keep counting.
+Each shim copy writes `<its DLL name>.stats` next to itself, the drivers
+`hexcan\hexcan.stats` / `elmcan\elmcan.stats`, once a second while in use and once more when
+closed. The panel shows the shim copy and the cable driver that wrote last, and marks their
+numbers as not updated when the program using them has ended.
 
 ## Requirements
 

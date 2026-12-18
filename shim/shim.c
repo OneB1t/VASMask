@@ -158,6 +158,49 @@ typedef struct owned {
 static owned *ownedList;
 static CRITICAL_SECTION ownLock;
 
+/* ---------------- live statistics ----------------
+ * Diagnostic messages through this D-PDU API, counted from PDUConstruct to
+ * PDUDestruct. Once a second <section>.stats next to the DLL is rewritten with
+ * the rates of the last second and the totals; VAS6154Mask shows it under its
+ * log. The shim sees messages (requests and their results), not CAN frames. */
+
+typedef struct {
+	ULONG64 req, reqBytes, refused, resp, respBytes, errors, latSumUs, latCount;
+} counters;
+
+static CRITICAL_SECTION statLock;
+static counters stat, statPrev;
+static unsigned long latMaxUs; /* longest response time of the current second */
+static LARGE_INTEGER qpcFreq, statOpened, statPrevTime;
+static ULONG64 statOpenedMs;
+static HANDLE statsTimer;
+static char statsPath[MAX_PATH];
+
+/* Requests waiting for their first result, for the response time. */
+#define MAX_PENDING 64
+static struct {
+	UNUM32 hCLL, hCoP;
+	LONGLONG t0; /* 0 = free or answered */
+} pending[MAX_PENDING];
+static int pendingNext;
+
+/* Real module names (before masking), for the name of the interface in use. */
+#define MAX_NAMES 8
+static struct {
+	UNUM32 hMod;
+	char name[64];
+} modNames[MAX_NAMES];
+static char ifName[64];
+
+static void rememberName(UNUM32 hMod, const char *name)
+{
+	int i = 0;
+	while (i < MAX_NAMES - 1 && modNames[i].name[0] && modNames[i].hMod != hMod)
+		i++;
+	modNames[i].hMod = hMod;
+	snprintf(modNames[i].name, sizeof modNames[i].name, "%s", name ? name : "");
+}
+
 static void logf(const char *fmt, ...)
 {
 	if (!logFile)
@@ -422,6 +465,7 @@ static void maskModules(PDU_MODULE_ITEM **list)
 		PDU_MODULE_DATA *m = &in->pModuleData[i];
 		const char *name = m->pVendorModuleName ? m->pVendorModuleName : "";
 		PDU_MODULE_DATA *d = &md[out->NumEntries];
+		rememberName(m->hMod, name);
 		if (m->ModuleTypeId != cfgFromType || !nameMatches(name)) {
 			*d = *m;
 			out->NumEntries++;
@@ -477,6 +521,67 @@ static void maskModules(PDU_MODULE_ITEM **list)
 	*list = out;
 }
 
+static ULONG64 unixMs(void)
+{
+	FILETIME ft;
+	GetSystemTimeAsFileTime(&ft);
+	return (((ULONG64)ft.dwHighDateTime << 32 | ft.dwLowDateTime) - 116444736000000000ULL) / 10000;
+}
+
+static void writeStats(int open)
+{
+	LARGE_INTEGER now;
+	QueryPerformanceCounter(&now);
+	EnterCriticalSection(&statLock);
+	counters c = stat, p = statPrev;
+	unsigned long latMax = latMaxUs;
+	double secs = (double)(now.QuadPart - statPrevTime.QuadPart) / qpcFreq.QuadPart;
+	double up = (double)(now.QuadPart - statOpened.QuadPart) / qpcFreq.QuadPart;
+	statPrev = stat;
+	statPrevTime = now;
+	latMaxUs = 0;
+	char name[64];
+	snprintf(name, sizeof name, "%s", ifName);
+	LeaveCriticalSection(&statLock);
+	if (secs <= 0)
+		secs = 1;
+	ULONG64 lc = c.latCount - p.latCount;
+#define RATE(f) ((double)(c.f - p.f) / secs)
+	char b[1024];
+	int n = snprintf(b, sizeof b,
+		"[stats]\r\nkind=dpdu\r\n"
+		"time=%llu\r\nopened=%llu\r\npid=%lu\r\ninterface=%s\r\nsection=%s\r\nstate=%s\r\nuptime_s=%.0f\r\n"
+		"req_per_s=%.1f\r\nresp_per_s=%.1f\r\nreq_bytes_per_s=%.1f\r\nresp_bytes_per_s=%.1f\r\n"
+		"refused_per_s=%.1f\r\nerrors_per_s=%.1f\r\nresp_time_avg_us=%llu\r\nresp_time_max_us=%lu\r\n"
+		"req_total=%llu\r\nresp_total=%llu\r\nreq_bytes_total=%llu\r\nresp_bytes_total=%llu\r\n"
+		"refused_total=%llu\r\nerrors_total=%llu\r\n",
+		unixMs(), statOpenedMs, GetCurrentProcessId(), name, cfgSection, open ? "open" : "closed", up,
+		RATE(req), RATE(resp), RATE(reqBytes), RATE(respBytes), RATE(refused), RATE(errors),
+		lc ? (c.latSumUs - p.latSumUs) / lc : 0ULL, latMax,
+		c.req, c.resp, c.reqBytes, c.respBytes, c.refused, c.errors);
+#undef RATE
+	if (n <= 0 || n >= (int)sizeof b)
+		return;
+	/* Written aside and moved over the old file, so a reader never sees half
+	 * of it. A failed move (the reader has it open) is retried next second. */
+	char tmp[MAX_PATH + 8];
+	snprintf(tmp, sizeof tmp, "%s.tmp", statsPath);
+	HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return;
+	DWORD w = 0;
+	BOOL ok = WriteFile(h, b, (DWORD)n, &w, NULL) && w == (DWORD)n;
+	CloseHandle(h);
+	if (!ok || !MoveFileExA(tmp, statsPath, MOVEFILE_REPLACE_EXISTING))
+		DeleteFileA(tmp);
+}
+
+static VOID CALLBACK statsTick(PVOID arg, BOOLEAN fired)
+{
+	(void)arg; (void)fired;
+	writeStats(1);
+}
+
 static BOOL CALLBACK init(PINIT_ONCE once, PVOID param, PVOID *ctx)
 {
 	char dir[MAX_PATH], logPath[MAX_PATH];
@@ -509,6 +614,9 @@ static BOOL CALLBACK init(PINIT_ONCE once, PVOID param, PVOID *ctx)
 	cfgStr("ModuleName", "", cfgModuleName, sizeof cfgModuleName);
 	cfgHideDuplicates = cfgInt("HideDuplicates", 1);
 	InitializeCriticalSection(&ownLock);
+	InitializeCriticalSection(&statLock);
+	QueryPerformanceFrequency(&qpcFreq);
+	snprintf(statsPath, MAX_PATH, "%s\\%s.stats", dir, cfgSection);
 
 	InitializeCriticalSection(&logLock);
 	if (cfgInt("Log", 1)) {
@@ -572,6 +680,20 @@ T_PDU_ERROR API PDUConstruct(CHAR8 *opt, void *tag)
 	logf("PDUConstruct(opt='%s') = 0x%lX", opt ? opt : "(null)", (unsigned long)e);
 	if (e == PDU_STATUS_NOERROR && cfgFromType)
 		resolveFakes();
+	if (e == PDU_STATUS_NOERROR && !statsTimer) {
+		EnterCriticalSection(&statLock);
+		memset(&stat, 0, sizeof stat);
+		statPrev = stat;
+		latMaxUs = 0;
+		memset(pending, 0, sizeof pending);
+		QueryPerformanceCounter(&statOpened);
+		statPrevTime = statOpened;
+		statOpenedMs = unixMs();
+		LeaveCriticalSection(&statLock);
+		if (!CreateTimerQueueTimer(&statsTimer, NULL, statsTick, NULL, 1000, 1000, WT_EXECUTEDEFAULT))
+			statsTimer = NULL;
+		writeStats(1);
+	}
 	return e;
 }
 
@@ -587,6 +709,7 @@ T_PDU_ERROR API PDUGetModuleIds(PDU_MODULE_ITEM **list)
 			PDU_MODULE_DATA *m = &(*list)->pModuleData[i];
 			char before[160];
 			snprintf(before, sizeof before, "%s", m->pVendorModuleName ? m->pVendorModuleName : "");
+			rememberName(m->hMod, before);
 			if (!cfgTypeId || m->ModuleTypeId == cfgTypeId) {
 				mask(m->pVendorModuleName);
 				mask(m->pVendorAdditionalInfo);
@@ -682,6 +805,11 @@ T_PDU_ERROR API PDUDestruct(void)
 	ENSURE(Destruct)
 	T_PDU_ERROR e = real.Destruct();
 	logf("PDUDestruct = 0x%lX", (unsigned long)e);
+	if (statsTimer) {
+		DeleteTimerQueueTimer(NULL, statsTimer, INVALID_HANDLE_VALUE);
+		statsTimer = NULL;
+		writeStats(0);
+	}
 	return e;
 }
 
@@ -771,6 +899,13 @@ T_PDU_ERROR API PDUCreateComLogicalLink(UNUM32 hMod, PDU_RSC_DATA *rsc, UNUM32 r
 	ENSURE(CreateComLogicalLink)
 	UNUM32 realId = isMasked(hMod) ? rscToReal(rscId) : rscId;
 	T_PDU_ERROR e = real.CreateComLogicalLink(hMod, rsc, realId, tag, hCLL, flags);
+	if (e == PDU_STATUS_NOERROR) {
+		EnterCriticalSection(&statLock);
+		for (int i = 0; i < MAX_NAMES; i++)
+			if (modNames[i].name[0] && modNames[i].hMod == hMod)
+				snprintf(ifName, sizeof ifName, "%s", modNames[i].name);
+		LeaveCriticalSection(&statLock);
+	}
 	logf("PDUCreateComLogicalLink(hMod=%lu, bus=%lu, prot=%lu, rscId=%lu->%lu) = 0x%lX hCLL=%lu",
 		(unsigned long)hMod, rsc ? (unsigned long)rsc->BusTypeId : 0UL, rsc ? (unsigned long)rsc->ProtocolId : 0UL,
 		(unsigned long)rscId, (unsigned long)realId, (unsigned long)e, hCLL ? (unsigned long)*hCLL : 0UL);
@@ -836,7 +971,25 @@ T_PDU_ERROR API PDUStartComPrimitive(UNUM32 hMod, UNUM32 hCLL, UNUM32 type, UNUM
 {
 	char h[200];
 	ENSURE(StartComPrimitive)
+	LARGE_INTEGER t0;
+	QueryPerformanceCounter(&t0);
 	T_PDU_ERROR e = real.StartComPrimitive(hMod, hCLL, type, size, data, ctrl, tag, hCoP);
+	if (size && data) { /* a diagnostic request; StartComm and the like carry no data */
+		EnterCriticalSection(&statLock);
+		if (e == PDU_STATUS_NOERROR) {
+			stat.req++;
+			stat.reqBytes += size;
+			if (hCoP) {
+				int i = pendingNext++ % MAX_PENDING;
+				pending[i].hCLL = hCLL;
+				pending[i].hCoP = *hCoP;
+				pending[i].t0 = t0.QuadPart;
+			}
+		} else {
+			stat.refused++;
+		}
+		LeaveCriticalSection(&statLock);
+	}
 	hex(h, sizeof h, data, size);
 	logf("PDUStartComPrimitive(hCLL=%lu, type=0x%lX, data=[%s]) = 0x%lX hCoP=%lu", (unsigned long)hCLL,
 		(unsigned long)type, h, (unsigned long)e, hCoP ? (unsigned long)*hCoP : 0UL);
@@ -856,6 +1009,31 @@ T_PDU_ERROR API PDUGetEventItem(UNUM32 hMod, UNUM32 hCLL, PDU_EVENT_ITEM **item)
 	T_PDU_ERROR e = real.GetEventItem(hMod, hCLL, item);
 	if (e == PDU_STATUS_NOERROR && item && *item) {
 		PDU_EVENT_ITEM *ev = *item;
+		if (ev->ItemType == PDU_IT_RESULT || ev->ItemType == PDU_IT_ERROR) {
+			LARGE_INTEGER now;
+			QueryPerformanceCounter(&now);
+			EnterCriticalSection(&statLock);
+			if (ev->ItemType == PDU_IT_ERROR) {
+				stat.errors++;
+			} else {
+				stat.resp++;
+				if (ev->pData)
+					stat.respBytes += ((PDU_RESULT_DATA *)ev->pData)->NumDataBytes;
+				/* Response time: from the request to its first result. */
+				for (int i = 0; i < MAX_PENDING; i++) {
+					if (pending[i].t0 && pending[i].hCLL == hCLL && pending[i].hCoP == ev->hCop) {
+						unsigned long us = (unsigned long)((now.QuadPart - pending[i].t0) * 1000000 / qpcFreq.QuadPart);
+						pending[i].t0 = 0;
+						stat.latSumUs += us;
+						stat.latCount++;
+						if (us > latMaxUs)
+							latMaxUs = us;
+						break;
+					}
+				}
+			}
+			LeaveCriticalSection(&statLock);
+		}
 		if (ev->ItemType == PDU_IT_RESULT && ev->pData) {
 			PDU_RESULT_DATA *r = ev->pData;
 			hex(h, sizeof h, r->pDataBytes, r->NumDataBytes);
