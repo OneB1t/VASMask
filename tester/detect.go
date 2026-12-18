@@ -298,6 +298,12 @@ func useSelected() {
 		return
 	}
 	setStatus(status, 0x208020)
+	// Another cable or port: its test has to be run again.
+	if detFinder == hexFinder {
+		setTestResult(hexDrv.dir, "")
+	} else {
+		setTestResult(elmDrv.dir, "")
+	}
 	pDestroyWindow.Call(detWnd)
 }
 

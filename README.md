@@ -19,6 +19,26 @@ restores the original state.
 In the release zip, `VAS6154Mask64.exe` (64-bit, with the HEX-V2 buttons) is in
 the top folder and `x86\VAS6154Mask.exe` (32-bit, Softing) is in `x86\`.
 
+## Button colours: what to press
+
+The setup buttons show the state of their step (legend at the top of the window):
+
+- orange (►): do this next;
+- green (✓): done;
+- red (✗): failed, do it again;
+- white: not done yet;
+- grey: tools, only when needed.
+
+The state is read from the PC itself (cable chosen, driver registered, ODIS pointing to the
+shim of this folder) and from the last test results, kept in `vas6154mask.state`. A cable
+section shows an orange step only once you started it, so a VAS5054A user only sees the
+ODIS section asking for something.
+
+**1. Install into ODIS + ContiTool** is needed once, for every interface; registering a
+HEX-V2 or ELM327 later does not need it again. It is needed again (the button turns orange
+and says why) after an update of VASMask, when VASMask is moved to another folder, or when
+ODIS or **Restore original** reset the D-PDU API entries.
+
 ## HEX-V2 cable as VAS6154 (64-bit)
 
 A HEX-V2 cable can stand in for the VAS5054A on the 64-bit path.
@@ -38,7 +58,7 @@ In `VAS6154Mask64.exe`, section "HEX-V2 cable":
 3. **Use HEX-V2 cable as VAS6154** registers the driver under
    `HKLM\SOFTWARE\WOW6432Node\PassThruSupport.04.04\VASMask HEX-V2` and adds
    `HEX-V2` to `MatchName`.
-4. In the ODIS section: **Install into ODIS + ContiTool**, then **Run test**.
+4. In the ODIS section: **1. Install into ODIS + ContiTool** (if it is not green yet), then **2. Run test**.
 
 **Switch HEX-V2 to dumb mode** switches the cable now (ping, firmware check,
 MCP2515 setup, session start) and reports what it sees on the bus. The driver
@@ -78,7 +98,7 @@ In `VAS6154Mask64.exe`, section "ELM327 dongle" (dongle in the car, ignition on)
 3. **Use ELM327 dongle as VAS6154** registers the driver under
    `HKLM\SOFTWARE\WOW6432Node\PassThruSupport.04.04\VASMask ELM327` and adds
    `VASMask ELM327` to `MatchName`.
-4. In the ODIS section: **Install into ODIS + ContiTool**, then **Run test**.
+4. In the ODIS section: **1. Install into ODIS + ContiTool** (if it is not green yet), then **2. Run test**.
 
 Limits: an ELM327 is a command/response device, not a CAN adapter. Every frame sent
 costs a few Bluetooth round trips (tens of ms), frames that arrive while the dongle
@@ -105,7 +125,7 @@ Click a field to see what it does. Empty means the default. Restart ODIS/ContiTo
 
 Next to each override, the settings window shows the **real value** the VCI reported. The shim writes
 these to `vas6154real.ini` next to the DLL on every `PDUGetVersion` of the masked
-module, before applying the overrides. Press **Run test** (or open the VCI in ODIS) once to fill
+module, before applying the overrides. Press **2. Run test** (or open the VCI in ODIS) once to fill
 them in. The shim log (`Log=1`) also shows the real and the masked values of every field. The file
 version of the 64-bit shim DLL (31.1, for ContiTool) is set at build time in `shim/shim64.rc`.
 
@@ -139,6 +159,7 @@ diagnostic messages that pass through the D-PDU API. It sees whole requests and 
 results, not the CAN frames below them (those stay inside the Softing or VW driver):
 
 - requests and responses, and their bytes with the average message size;
+- data rate: the message bytes sent and received together, in kbit/s;
 - response time: from the request to its first result, average and peak;
 - refused requests (the D-PDU API did not take them) and error events (for example timeouts).
 
@@ -146,8 +167,10 @@ results, not the CAN frames below them (those stay inside the Softing or VW driv
 
 - frames sent and received, and bytes sent and received with the average frame size
   (data bytes per frame);
-- the bus load (an estimate from the frame lengths and the bit rate, without stuff bits;
-  sent and received frames together);
+- data rate: the data bytes sent and received together, in kbit/s;
+- bus rate and bus load: the bits on the bus in kbit/s, frame overhead included, and as a
+  share of the bit rate (an estimate from the frame lengths, without stuff bits; sent and
+  received frames together);
 - frames that could not be sent, frames sent that the cable did not confirm (HEX-V2), and
   retries (ELM327: extra tries to get the dongle back to its prompt);
 - received frames dropped because a receive queue was full;

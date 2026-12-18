@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -92,6 +91,7 @@ const (
 	idElmLog     = 114
 	idElmFind    = 115
 	idStatsClear = 116
+	idLegend     = 117
 	wmTimer      = 0x0113
 )
 
@@ -125,7 +125,7 @@ type shellExecuteInfo struct {
 }
 
 var (
-	hwndMain, hwndStatus, hwndLog uintptr
+	hwndMain, hwndStatus, hwndLog, hwndLegend uintptr
 	// rows[0]: ODIS section (install, test), rows[1]: HEX-V2 section, rows[3]: ELM327
 	// section (both 64-bit only), rows[2]: tools for every interface (scan, settings);
 	// one group box each, shown in rowOrder: tools, cables, ODIS as the last step.
@@ -170,7 +170,8 @@ func enableButtons(on bool) {
 
 // doDriverTool runs the driver's test tool (32-bit, the GUI is 64-bit) with
 // arg ("" = full test, "-switch" = HEX-V2 dumb mode only) and shows its output.
-func doDriverTool(d *driver, arg, title, working, ok, failed string) {
+// result is the key its outcome is remembered under for the step colours ("" = not remembered).
+func doDriverTool(d *driver, arg, result, title, working, ok, failed string) {
 	if !busy.TryLock() {
 		return
 	}
@@ -190,9 +191,15 @@ func doDriverTool(d *driver, arg, title, working, ok, failed string) {
 		logLine("---- %s end ----", title)
 		if err != nil {
 			setStatus("FAILED - "+failed+" (see log)", 0x2020C0)
+			if result != "" {
+				setTestResult(result, "failed")
+			}
 			return
 		}
 		setStatus(ok, 0x208020)
+		if result != "" {
+			setTestResult(result, "ok")
+		}
 	}()
 }
 
@@ -213,14 +220,14 @@ func doScan() {
 }
 
 func doDumbMode() {
-	doDriverTool(hexDrv, "-switch", "HEX-V2 dumb mode", "Switching the HEX-V2 cable to dumb mode...",
+	doDriverTool(hexDrv, "-switch", "", "HEX-V2 dumb mode", "Switching the HEX-V2 cable to dumb mode...",
 		"HEX-V2 is in dumb CAN mode. The driver repeats this switch on every connect.",
 		"HEX-V2 not switched to dumb mode")
 }
 
 // doHexcanTest: open, dumb mode, TesterPresent to the engine ECU (0x7E0) ten times.
 func doHexcanTest() {
-	doDriverTool(hexDrv, "", "HEX-V2 test", "Testing the HEX-V2 cable (TesterPresent to the engine ECU, ignition on)...",
+	doDriverTool(hexDrv, "", "hexcan", "HEX-V2 test", "Testing the HEX-V2 cable (TesterPresent to the engine ECU, ignition on)...",
 		"WORKS - the HEX-V2 sends and receives CAN frames; the engine ECU answered.",
 		"no answer from the engine ECU; is the ignition on and the cable plugged in?")
 }
@@ -234,7 +241,7 @@ func doElmTest() {
 		showDetect(elmFinder)
 		return
 	}
-	doDriverTool(elmDrv, "", "ELM327 test", "Testing the ELM327 on "+port+" (TesterPresent to the engine ECU, ignition on)...",
+	doDriverTool(elmDrv, "", "elmcan", "ELM327 test", "Testing the ELM327 on "+port+" (TesterPresent to the engine ECU, ignition on)...",
 		"WORKS - the ELM327 sends and receives CAN frames; the engine ECU answered. Next: \"3. Use ELM327 dongle as VAS6154\".",
 		"no answer from the engine ECU on "+port+"; dongle in the car, ignition on? Try \"1. Find ELM327 dongle\" again")
 }
@@ -259,13 +266,22 @@ func refreshInstallState() {
 		}
 		pSetWindowTextW.Call(toggleButton(d), uintptr(unsafe.Pointer(u16(d.toggleLabel()))))
 	}
-	on := installedAPIs()
+	defer refreshSteps()
+	root, _ := os.ReadFile(plat.rootFile)
 	for _, api := range plat.apis {
-		if slices.Contains(on, api) {
-			logLine("ODIS (%s): %s currently points to the VAS6154 mask shim.", plat.name, api)
-		} else {
+		switch lib := apiFile(string(root), api, "LIBRARY_FILE"); {
+		case lib == "":
+			logLine("ODIS (%s): %s is not on this PC.", plat.name, api)
+		case isShim(lib):
+			logLine("ODIS (%s): %s currently points to the VAS6154 mask shim (%s).", plat.name, api, lib)
+		default:
 			logLine("ODIS (%s): %s points to the original %s.", plat.name, api, plat.original)
 		}
+	}
+	if ok, why := installStatus(); ok {
+		logLine("ODIS uses this folder's shim: \"1. Install\" is done, again only after a VASMask update.")
+	} else {
+		logLine("ODIS: press \"1. Install into %s\" (needed: %s).", plat.users, why)
 	}
 }
 
@@ -305,8 +321,10 @@ func doTest() {
 		logLine("---- test end ----")
 		if r.ok {
 			setStatus(r.summary, 0x208020)
+			setTestResult("odis", "ok")
 		} else {
 			setStatus("FAILED - "+r.summary, 0x2020C0)
+			setTestResult("odis", "failed")
 		}
 	}()
 }
@@ -345,7 +363,7 @@ func doElevated(arg, what string) {
 		}
 		refreshInstallState()
 		if d := registerArg(arg); d != nil && d.registered() != "" {
-			setStatus(d.label+" "+d.noun+" registered. Last step: \"Install into "+plat.users+"\" in the ODIS section, then \"Run test\" there.", 0x208020)
+			setStatus(d.label+" "+d.noun+" registered. Now the ODIS section: \"1. Install\" if it is not green yet, then \"2. Run test\".", 0x208020)
 		} else if arg == "-install" && len(installedAPIs()) > 0 {
 			setStatus("Installed. In ODIS select the diagnostic interface VAS6154, then restart ODIS.", 0x208020)
 		} else if arg == "-uninstall" && len(installedAPIs()) == 0 {
@@ -374,12 +392,14 @@ func toggleDriver(d *driver) {
 }
 
 func layout(w, h int32) {
-	const pad, bh = 10, 40 // two text lines: long labels wrap
+	const pad, bh = 10, 48 // three text lines: long labels wrap, a step can add a note
 	const caption = 20     // group box title height
 	if len(rows[0]) == 0 { // WM_SIZE during CreateWindowEx, before the controls exist
 		return
 	}
 	y := int32(pad)
+	pMoveWindow.Call(hwndLegend, pad, uintptr(y), uintptr(w-pad*2), 20, 1)
+	y += 20 + pad/2
 	for _, r := range rowOrder {
 		row := rows[r]
 		if len(row) == 0 {
@@ -416,6 +436,14 @@ func wndProc(hwnd uintptr, m uint32, wp, lp uintptr) uintptr {
 			r, _, _ := pGetSysColorBrush.Call(15)
 			return r
 		}
+	case wmDrawItem:
+		di := (*drawItem)(unsafe.Pointer(lp))
+		if di.ctlType == odtStatic {
+			drawLegend(di)
+		} else {
+			drawButton(di)
+		}
+		return 1
 	case wmTimer:
 		if wp == statsTimerID {
 			refreshStats()
@@ -540,7 +568,7 @@ func main() {
 	if hexDrv.available() {
 		title = "VAS6154 Mask v" + version + " for VAS5054A, HEX-V2 and ELM327 (" + plat.name + ")"
 	}
-	winH := 960 // room for the live statistics panel under the log
+	winH := 1000 // room for the legend, the step notes and the statistics panel
 	hwndMain, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("VAS6154Mask"))),
 		uintptr(unsafe.Pointer(u16(title))), wsOverlappedWin|wsVisible,
 		0x80000000, 0x80000000, 1000, uintptr(winH), 0, 0, hInst, 0)
@@ -557,9 +585,14 @@ func main() {
 		pSendMessageW.Call(h, wmSetFont, uiFont, 1)
 		return h
 	}
-	button := func(text string, id uintptr) uintptr { return control(text, bsMultiline, id) }
-	rows[0] = []uintptr{button("Run test", idTest), button("Install into "+plat.users, idInstall),
+	// Owner-drawn: coloured by the state of their step (steps.go).
+	button := func(text string, id uintptr) uintptr { return control(text, bsOwnerDraw, id) }
+	loadTestResults()
+	rows[0] = []uintptr{button("1. Install into "+plat.users, idInstall), button("2. Run test", idTest),
 		button("Restore original", idUninstall), button("Open shim log", idOpenLog)}
+	stepOfBtn[rows[0][0]], stepOfBtn[rows[0][1]] = "odis1", "odis2"
+	hwndLegend, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))), 0,
+		wsChild|wsVisible|ssOwnerDraw, 0, 0, 0, 0, hwndMain, idLegend, hInst, 0)
 	// Group boxes after the buttons: lower in the z-order, so they never paint over them.
 	odisTitle := "ODIS / ContiTool: install the VAS6154 mask and test it"
 	if hexDrv.available() || elmDrv.available() {
@@ -573,6 +606,7 @@ func main() {
 		hexToggle = button(hexDrv.toggleLabel(), idHexcan)
 		rows[1] = []uintptr{button("1. Detect HEX-V2 cable", idDetect), button("2. Run HEX-V2 test", idHexcanRun), hexToggle,
 			button("Switch HEX-V2 to dumb mode", idDumbMode), button("Open HEX-V2 log", idHexcanLog)}
+		stepOfBtn[rows[1][0]], stepOfBtn[rows[1][1]], stepOfBtn[hexToggle] = "hex1", "hex2", "hex3"
 		groups[1] = control("HEX-V2 cable (Ross-Tech or clone) as VAS6154: steps 1-3, then the ODIS section below",
 			bsGroupBox|wsClipSiblings, 0)
 	}
@@ -580,12 +614,13 @@ func main() {
 		elmToggle = button(elmDrv.toggleLabel(), idElm)
 		rows[3] = []uintptr{button("1. Find ELM327 dongle (pair a Bluetooth one in Windows first)", idElmFind),
 			button("2. Run ELM327 test", idElmRun), elmToggle, button("Open ELM327 log", idElmLog)}
+		stepOfBtn[rows[3][0]], stepOfBtn[rows[3][1]], stepOfBtn[elmToggle] = "elm1", "elm2", "elm3"
 		groups[3] = control("ELM327 dongle (iCar Pro, other Bluetooth or USB ELM327) as VAS6154, EXPERIMENTAL: steps 1-3, then the ODIS section below",
 			bsGroupBox|wsClipSiblings, 0)
 	}
-	hint := "Plug in the VAS5054A, close ODIS, then press \"Run test\"."
+	hint := "Follow the orange buttons: \"1. Install\" once, then \"2. Run test\" (VAS5054A plugged in, ODIS closed)."
 	if hexDrv.available() {
-		hint = "VAS5054A: plug it in and use the ODIS section. HEX-V2 or ELM327: steps 1-3 of its section first."
+		hint = "Follow the orange buttons. VAS5054A: ODIS section only. HEX-V2 / ELM327: its steps 1-3 first."
 	}
 	hwndStatus, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))),
 		uintptr(unsafe.Pointer(u16(hint))),

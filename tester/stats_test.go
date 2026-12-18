@@ -43,7 +43,8 @@ func TestStatsPanel(t *testing.T) {
 	v.update(kv)
 	mustContain(t, "open", render(hexSrc, kv, v, at.Add(500*time.Millisecond)),
 		"HEX-V2: OPEN 500 kbit/s, up 1m23s", "65.4 /s", "199, peak 65.4/s", "1592 B, 8.0 B/frame",
-		"1386 B, 7.0 B/frame", "peak 2.9 %", "avg 0.12 ms", "peak 0.47 ms")
+		"1386 B, 7.0 B/frame", "peak 2.9 %",
+		"data rate   8.37 kbit/s", "peak 8.37 kbit/s", "bus rate    14.5 kbit/s", "peak 14.5 kbit/s", "avg 0.12 ms", "peak 0.47 ms")
 	mustContain(t, "stale", render(hexSrc, kv, v, at.Add(30*time.Second)), "NOT UPDATED for 30s")
 	mustContain(t, "none", render(hexSrc, parseStats(""), &statView{}, at), "HEX-V2: no statistics yet")
 	mustContain(t, "no sources", statsTable(nil), "No statistics yet")
@@ -76,9 +77,17 @@ func TestShimStatsColumn(t *testing.T) {
 	})
 	mustContain(t, "shim", got, "VAS5054A#012345678 via VW_D_PDU_API_OE: OPEN, up 2s", "messages",
 		"requests    31.9 /s", "150, peak 31.9/s", "responses   25.9 /s", "120", "450 B, 3.0 B/msg",
-		"600 B, 5.0 B/msg", "resp. time  avg 30.21 ms", "peak 36.8 ms", "errors      7.0 /s", "30",
+		"600 B, 5.0 B/msg", "data rate   1.80 kbit/s", "resp. time  avg 30.21 ms", "peak 36.8 ms", "errors      7.0 /s", "30",
 		"HEX-V2: OPEN 500 kbit/s")
 	if lines := strings.Split(got, "\r\n"); len(lines) != statLines {
 		t.Errorf("%d lines, want %d", len(lines), statLines)
+	}
+}
+
+func TestSizeText(t *testing.T) {
+	for b, want := range map[float64]string{0: "0 B", 9999: "9999 B", 12345: "12.3 kB", 2500000: "2.50 MB"} {
+		if got := sizeText(b); got != want {
+			t.Errorf("sizeText(%v) = %q, want %q", b, got, want)
+		}
 	}
 }

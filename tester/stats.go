@@ -88,7 +88,35 @@ func parseStats(text string) map[string]string {
 			kv[k] = v
 		}
 	}
+	deriveRates(kv)
 	return kv
+}
+
+// deriveRates adds the kbit/s values the panel shows (so their peaks are kept too):
+// data_kbps, the data bytes sent and received together, and for a CAN driver
+// bus_kbps, the bits on the bus (frame overhead included, stuff bits not).
+func deriveRates(kv map[string]string) {
+	tx, rx := "tx_bytes_per_s", "rx_bytes_per_s"
+	if kv["kind"] == "dpdu" {
+		tx, rx = "req_bytes_per_s", "resp_bytes_per_s"
+	}
+	if _, ok := kv[tx]; ok {
+		kv["data_kbps"] = strconv.FormatFloat((statNum(kv, tx)+statNum(kv, rx))*8/1000, 'f', 2, 64)
+	}
+	if _, ok := kv["bus_load_pct"]; ok {
+		kv["bus_kbps"] = strconv.FormatFloat(statNum(kv, "bus_load_pct")*statNum(kv, "baud")/100/1000, 'f', 1, 64)
+	}
+}
+
+// sizeText shows a byte count as B, kB or MB.
+func sizeText(b float64) string {
+	switch {
+	case b >= 1e6:
+		return fmt.Sprintf("%.2f MB", b/1e6)
+	case b >= 1e4:
+		return fmt.Sprintf("%.1f kB", b/1e3)
+	}
+	return fmt.Sprintf("%.0f B", b)
 }
 
 func statNum(kv map[string]string, k string) float64 {
@@ -147,7 +175,7 @@ func totalPeak(k, peakKey string) func(*statView, map[string]string) string {
 
 func totalBytes(bytes, count, per string) func(*statView, map[string]string) string {
 	return func(v *statView, kv map[string]string) string {
-		s := totalOf(bytes)(v, kv) + " B"
+		s := sizeText(v.total(kv, bytes))
 		if n := v.total(kv, count); n > 0 {
 			s += fmt.Sprintf(", %.1f B/%s", v.total(kv, bytes)/n, per)
 		}
@@ -165,6 +193,8 @@ var canRows = []statRow{
 	{"frames recv", "rx_per_s", " /s", totalPeak("rx_total", "rx_per_s")},
 	{"bytes sent", "tx_bytes_per_s", " B/s", totalBytes("tx_bytes_total", "tx_total", "frame")},
 	{"bytes recv", "rx_bytes_per_s", " B/s", totalBytes("rx_bytes_total", "rx_total", "frame")},
+	{"data rate", "data_kbps", " kbit/s", peakOf("data_kbps", "peak %.2f kbit/s", 1)},
+	{"bus rate", "bus_kbps", " kbit/s", peakOf("bus_kbps", "peak %.1f kbit/s", 1)},
 	{"bus load", "bus_load_pct", " %", peakOf("bus_load_pct", "peak %.1f %%", 1)},
 	{"not sent", "tx_failed_per_s", " /s", totalOf("tx_failed_total")},
 	{"no ack", "tx_noack_per_s", " /s", totalOf("tx_noack_total")},
@@ -179,12 +209,13 @@ var dpduRows = []statRow{
 	{"responses", "resp_per_s", " /s", totalPeak("resp_total", "resp_per_s")},
 	{"bytes sent", "req_bytes_per_s", " B/s", totalBytes("req_bytes_total", "req_total", "msg")},
 	{"bytes recv", "resp_bytes_per_s", " B/s", totalBytes("resp_bytes_total", "resp_total", "msg")},
+	{"data rate", "data_kbps", " kbit/s", peakOf("data_kbps", "peak %.2f kbit/s", 1)},
 	{"resp. time", "resp_time_avg_us", "", peakOf("resp_time_max_us", "peak %.1f ms", 1000)},
 	{"refused", "refused_per_s", " /s", totalOf("refused_total")},
 	{"errors", "errors_per_s", " /s", totalOf("errors_total")},
 }
 
-const statLines = 12 // state, header and up to ten rows
+const statLines = 14 // state, header and up to twelve rows
 
 // statsColumn renders one source as statLines lines; now is for the age of the data.
 func statsColumn(src statSource, kv map[string]string, v *statView, now time.Time) []string {
@@ -226,11 +257,19 @@ func statsColumn(src statSource, kv map[string]string, v *statView, now time.Tim
 		case strings.HasSuffix(r.rateKey, "_us"):
 			rate = fmt.Sprintf("avg %.2f ms", statNum(kv, r.rateKey)/1000)
 		default:
-			rate = fmt.Sprintf("%.1f%s", statNum(kv, r.rateKey), r.unit)
+			rate = fmt.Sprintf("%.*f%s", decimals(r.rateKey), statNum(kv, r.rateKey), r.unit)
 		}
 		col[2+i] = cell(r.name, rate, r.total(v, kv))
 	}
 	return col
+}
+
+// decimals of a last-second value: kbit/s of data are small numbers.
+func decimals(key string) int {
+	if key == "data_kbps" {
+		return 2
+	}
+	return 1
 }
 
 func cell(name, rate, total string) string { return fmt.Sprintf("%-11s %-13s %s", name, rate, total) }

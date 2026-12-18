@@ -24,3 +24,6 @@ CDF_VAS6154_Mask.xml
 # Live CAN statistics written by the J2534 drivers
 *.stats
 *.stats.tmp
+
+# Last test results of VAS6154Mask (step colours)
+vas6154mask.state
