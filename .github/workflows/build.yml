@@ -37,6 +37,20 @@ jobs:
         shell: powershell
         run: .\build.ps1
 
+      # The HEX-V2 driver and the J2534 core against a cable simulator
+      # (hexcan/test/fake_ftd2xx.c) standing in for FTDI's ftd2xx.dll.
+      - name: Test HEX-V2 driver
+        run: |
+          $t = 'build\hexsim'
+          New-Item -ItemType Directory -Force $t | Out-Null
+          Copy-Item dist\hexcan\VASMask_HEXCAN.dll, dist\hexcan\hexcan_test.exe $t
+          zig cc -target x86-windows-gnu -O2 -shared -Wall -o $t\fake_ftd2xx.dll hexcan\test\fake_ftd2xx.c hexcan\test\fake_ftd2xx.def
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "[hexcan]`r`nFtdiLibrary=fake_ftd2xx.dll`r`nLog=2" | Set-Content -Encoding ascii $t\hexcan.ini
+          & "$t\hexcan_test.exe"
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0) { Get-Content $t\hexcan.log; exit $rc }
+
       - name: Package
         id: package
         run: |

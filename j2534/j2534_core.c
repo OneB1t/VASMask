@@ -96,6 +96,9 @@ static char lastError[80] = "";
 
 static int opened;
 static channel channels[MAX_CHANNELS];
+/* One receive event per channel slot, never closed: a PassThruReadMsgs may
+ * still wait on it while another thread disconnects the channel. */
+static HANDLE rxEvents[MAX_CHANNELS];
 static LARGE_INTEGER qpcFreq, qpcStart;
 static HANDLE timerQueue;
 
@@ -161,6 +164,8 @@ static BOOL CALLBACK init(PINIT_ONCE once, PVOID param, PVOID *ctx)
 	InitializeCriticalSection(&stateLock);
 	if (cfgLog)
 		logFile = fopen(logPath, "a");
+	for (int i = 0; i < MAX_CHANNELS; i++)
+		rxEvents[i] = CreateEventA(NULL, FALSE, FALSE, NULL);
 	QueryPerformanceFrequency(&qpcFreq);
 	QueryPerformanceCounter(&qpcStart);
 	logMsg("==== %s J2534 " DLL_VERSION " loaded, pid %lu", tpName, GetCurrentProcessId());
@@ -345,8 +350,11 @@ long API PassThruClose(unsigned long DeviceID)
 	for (int i = 0; i < MAX_CHANNELS; i++) {
 		if (channels[i].used) {
 			clearPeriodics(&channels[i]);
-			CloseHandle(channels[i].rxEvent);
+			/* Under stateLock: the transport's receive thread still runs. */
+			EnterCriticalSection(&stateLock);
 			channels[i].used = 0;
+			SetEvent(channels[i].rxEvent); /* wake a waiting PassThruReadMsgs */
+			LeaveCriticalSection(&stateLock);
 		}
 	}
 	opened = 0;
@@ -386,7 +394,8 @@ long API PassThruConnect(unsigned long DeviceID, unsigned long ProtocolID, unsig
 	c->protocol = ProtocolID;
 	c->flags = Flags;
 	c->baud = Baudrate;
-	c->rxEvent = CreateEventA(NULL, FALSE, FALSE, NULL);
+	c->rxEvent = rxEvents[slot];
+	ResetEvent(c->rxEvent);
 	c->used = 1;
 	LeaveCriticalSection(&stateLock);
 	*pChannelID = slot + 1;
@@ -403,8 +412,7 @@ long API PassThruDisconnect(unsigned long ChannelID)
 	clearPeriodics(c);
 	EnterCriticalSection(&stateLock);
 	c->used = 0;
-	CloseHandle(c->rxEvent);
-	c->rxEvent = NULL;
+	SetEvent(c->rxEvent); /* wake a waiting PassThruReadMsgs */
 	LeaveCriticalSection(&stateLock);
 	LEAVE(STATUS_NOERROR);
 }

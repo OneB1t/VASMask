@@ -449,6 +449,7 @@ long tpSetBaud(unsigned long baud)
 	}
 	if (hwBaud == baud)
 		return STATUS_NOERROR;
+	hwBaud = 0; /* B0 resets the CAN setup: a failed setup is redone on the next try */
 	unsigned char b0[] = {FRAME_TX, 0x04, 0xB0};
 	unsigned char b1[] = {FRAME_TX, 0x04, 0xB1};
 	unsigned char b2[] = {FRAME_TX, 0x07, 0xB2, cnf1, 0xB8, 0x05};

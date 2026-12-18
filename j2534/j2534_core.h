@@ -17,7 +17,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 
-#define DLL_VERSION "1.2.0"
+#define DLL_VERSION "1.2.1"
 
 #define STATUS_NOERROR 0x00
 #define ERR_NOT_SUPPORTED 0x01

@@ -438,11 +438,15 @@ long tpSetBaud(unsigned long baud)
 	long e = setProtocol(baud, 0);
 	if (e == STATUS_NOERROR) {
 		hwBaud = baud;
-		EnterCriticalSection(&elmLock);
-		monitor = 1;
-		LeaveCriticalSection(&elmLock);
 		logMsg("CAN running at %lu bit/s", baud);
+	} else if (hwBaud && setProtocol(hwBaud, 0) != STATUS_NOERROR) {
+		/* The ELM may be half switched: CAN stays off until a rate is accepted. */
+		hwBaud = 0;
 	}
+	/* A rejected rate keeps the channel running at its old one. */
+	EnterCriticalSection(&elmLock);
+	monitor = hwBaud != 0;
+	LeaveCriticalSection(&elmLock);
 	releasePrompt();
 	LeaveCriticalSection(&txLock);
 	return e;
