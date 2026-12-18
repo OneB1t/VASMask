@@ -50,6 +50,11 @@ jobs:
           & "$t\hexcan_test.exe"
           $rc = $LASTEXITCODE
           if ($rc -ne 0) { Get-Content $t\hexcan.log; exit $rc }
+          # Live statistics: the final file counts the test's 10 frames each way.
+          $stats = Get-Content -Raw $t\hexcan.stats
+          if ($stats -notmatch 'state=closed' -or $stats -notmatch 'tx_total=10\r' -or $stats -notmatch 'rx_total=10\r') {
+            $stats; exit 1
+          }
 
       - name: Package
         id: package

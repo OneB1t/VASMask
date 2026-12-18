@@ -88,7 +88,7 @@ typedef struct channel {
 int cfgLog;
 
 static HMODULE self;
-static char iniPath[MAX_PATH], logPath[MAX_PATH];
+static char iniPath[MAX_PATH], logPath[MAX_PATH], statsPath[MAX_PATH];
 static FILE *logFile;
 static CRITICAL_SECTION logLock, apiLock, stateLock;
 static INIT_ONCE initOnce = INIT_ONCE_STATIC_INIT;
@@ -101,6 +101,43 @@ static channel channels[MAX_CHANNELS];
 static HANDLE rxEvents[MAX_CHANNELS];
 static LARGE_INTEGER qpcFreq, qpcStart;
 static HANDLE timerQueue;
+
+/* ---------------- live statistics ----------------
+ * Counted since PassThruOpen. Once a second <tpSection>.stats next to the DLL
+ * is rewritten with the rates of the last second and the totals; VAS6154Mask
+ * shows it in its "Live CAN statistics" window. */
+
+typedef struct {
+	ULONG64 txFrames, txBytes, txFailed, txNoAck, rxFrames, rxBytes, rxDropped, retries, busBits;
+	ULONG64 latSumUs, latCount;
+} counters;
+
+static CRITICAL_SECTION statLock;
+static counters stat, statPrev;  /* statPrev: at the last statsTick */
+static unsigned long latMaxUs;   /* longest send of the current second */
+static LARGE_INTEGER statOpened, statPrevTime;
+static ULONG64 statOpenedMs; /* wall clock of PassThruOpen: tells one session from the next */
+static HANDLE statsTimer;
+
+static ULONG64 unixMs(void)
+{
+	FILETIME ft;
+	GetSystemTimeAsFileTime(&ft);
+	return (((ULONG64)ft.dwHighDateTime << 32 | ft.dwLowDateTime) - 116444736000000000ULL) / 10000;
+}
+
+/* Bits of a CAN frame on the bus, without stuff bits. */
+static ULONG64 frameBits(int ext, unsigned len)
+{
+	return (ext ? 67 : 47) + 8 * len;
+}
+
+void statRetry(void)
+{
+	EnterCriticalSection(&statLock);
+	stat.retries++;
+	LeaveCriticalSection(&statLock);
+}
 
 /* ---------------- helpers ---------------- */
 
@@ -162,6 +199,8 @@ static BOOL CALLBACK init(PINIT_ONCE once, PVOID param, PVOID *ctx)
 	InitializeCriticalSection(&logLock);
 	InitializeCriticalSection(&apiLock);
 	InitializeCriticalSection(&stateLock);
+	InitializeCriticalSection(&statLock);
+	snprintf(statsPath, MAX_PATH, "%s\\%s.stats", dir, tpSection);
 	if (cfgLog)
 		logFile = fopen(logPath, "a");
 	for (int i = 0; i < MAX_CHANNELS; i++)
@@ -224,6 +263,9 @@ static void enqueue(channel *c, const canmsg *m)
 	int next = (c->qTail + 1) % RXQ_SIZE;
 	if (next == c->qHead) {
 		logMsg("rx queue full, frame 0x%lX dropped", m->id);
+		EnterCriticalSection(&statLock);
+		stat.rxDropped++;
+		LeaveCriticalSection(&statLock);
 		return;
 	}
 	c->q[c->qTail] = *m;
@@ -234,6 +276,11 @@ static void enqueue(channel *c, const canmsg *m)
 void canDeliver(canmsg *m)
 {
 	m->timestamp = timestampUs();
+	EnterCriticalSection(&statLock);
+	stat.rxFrames++;
+	stat.rxBytes += m->len;
+	stat.busBits += frameBits((m->rxStatus & CAN_29BIT_ID) != 0, m->len);
+	LeaveCriticalSection(&statLock);
 	EnterCriticalSection(&stateLock);
 	for (int i = 0; i < MAX_CHANNELS; i++) {
 		channel *c = &channels[i];
@@ -305,7 +352,25 @@ static long writeOne(channel *c, const PASSTHRU_MSG *m)
 	memcpy(e.m.data, m->Data + 4, e.m.len);
 	/* A frame the cable did not confirm is only logged by the transport; one
 	 * that could not be sent at all is an error. */
-	if (!tpSend(id, ext, m->Data + 4, e.m.len, c->loopback ? queueEcho : NULL, &e))
+	unsigned long t0 = timestampUs();
+	int r = tpSend(id, ext, m->Data + 4, e.m.len, c->loopback ? queueEcho : NULL, &e);
+	unsigned long us = timestampUs() - t0;
+	EnterCriticalSection(&statLock);
+	if (r) {
+		stat.txFrames++;
+		stat.txBytes += e.m.len;
+		stat.busBits += frameBits(ext, e.m.len);
+		if (r < 0)
+			stat.txNoAck++;
+	} else {
+		stat.txFailed++;
+	}
+	stat.latSumUs += us;
+	stat.latCount++;
+	if (us > latMaxUs)
+		latMaxUs = us;
+	LeaveCriticalSection(&statLock);
+	if (!r)
 		return fail(ERR_DEVICE_NOT_CONNECTED, "frame 0x%lX could not be sent to the %s", id, tpName);
 	return STATUS_NOERROR;
 }
@@ -316,6 +381,76 @@ static VOID CALLBACK periodicTick(PVOID arg, BOOLEAN fired)
 	(void)fired;
 	if (p->used && opened)
 		writeOne(p->ch, &p->msg);
+}
+
+static void writeStats(int open)
+{
+	LARGE_INTEGER now;
+	QueryPerformanceCounter(&now);
+	EnterCriticalSection(&statLock);
+	counters c = stat, p = statPrev;
+	unsigned long latMax = latMaxUs;
+	double secs = (double)(now.QuadPart - statPrevTime.QuadPart) / qpcFreq.QuadPart;
+	double up = (double)(now.QuadPart - statOpened.QuadPart) / qpcFreq.QuadPart;
+	statPrev = stat;
+	statPrevTime = now;
+	latMaxUs = 0;
+	LeaveCriticalSection(&statLock);
+	if (secs <= 0)
+		secs = 1;
+
+	unsigned long baud = 0;
+	int nch = 0;
+	EnterCriticalSection(&stateLock);
+	for (int i = 0; i < MAX_CHANNELS; i++) {
+		if (channels[i].used) {
+			nch++;
+			baud = channels[i].baud;
+		}
+	}
+	LeaveCriticalSection(&stateLock);
+
+	ULONG64 lc = c.latCount - p.latCount;
+#define RATE(f) ((double)(c.f - p.f) / secs)
+	char b[1024];
+	int n = snprintf(b, sizeof b,
+		"[stats]\r\n"
+		"time=%llu\r\nopened=%llu\r\npid=%lu\r\ninterface=%s\r\nstate=%s\r\nuptime_s=%.0f\r\n"
+		"baud=%lu\r\nchannels=%d\r\n"
+		"tx_per_s=%.1f\r\nrx_per_s=%.1f\r\ntx_bytes_per_s=%.1f\r\nrx_bytes_per_s=%.1f\r\n"
+		"bus_load_pct=%.1f\r\n"
+		"tx_failed_per_s=%.1f\r\ntx_noack_per_s=%.1f\r\nretries_per_s=%.1f\r\nrx_dropped_per_s=%.1f\r\n"
+		"latency_avg_us=%llu\r\nlatency_max_us=%lu\r\n"
+		"tx_total=%llu\r\nrx_total=%llu\r\ntx_bytes_total=%llu\r\nrx_bytes_total=%llu\r\ntx_failed_total=%llu\r\ntx_noack_total=%llu\r\n"
+		"retries_total=%llu\r\nrx_dropped_total=%llu\r\n",
+		unixMs(), statOpenedMs, GetCurrentProcessId(), tpName, open ? "open" : "closed", up,
+		baud, nch,
+		RATE(txFrames), RATE(rxFrames), RATE(txBytes), RATE(rxBytes),
+		baud ? RATE(busBits) * 100.0 / baud : 0.0,
+		RATE(txFailed), RATE(txNoAck), RATE(retries), RATE(rxDropped),
+		lc ? (c.latSumUs - p.latSumUs) / lc : 0ULL, latMax,
+		c.txFrames, c.rxFrames, c.txBytes, c.rxBytes, c.txFailed, c.txNoAck, c.retries, c.rxDropped);
+#undef RATE
+	if (n <= 0 || n >= (int)sizeof b)
+		return;
+	/* Written aside and moved over the old file, so a reader never sees half
+	 * of it. A failed move (the reader has it open) is retried next second. */
+	char tmp[MAX_PATH + 8];
+	snprintf(tmp, sizeof tmp, "%s.tmp", statsPath);
+	HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return;
+	DWORD w = 0;
+	BOOL ok = WriteFile(h, b, (DWORD)n, &w, NULL) && w == (DWORD)n;
+	CloseHandle(h);
+	if (!ok || !MoveFileExA(tmp, statsPath, MOVEFILE_REPLACE_EXISTING))
+		DeleteFileA(tmp);
+}
+
+static VOID CALLBACK statsTick(PVOID arg, BOOLEAN fired)
+{
+	(void)arg; (void)fired;
+	writeStats(1);
 }
 
 /* ---------------- J2534 API ---------------- */
@@ -336,7 +471,18 @@ long API PassThruOpen(void *pName, unsigned long *pDeviceID)
 	if (!timerQueue)
 		timerQueue = CreateTimerQueue();
 	memset(channels, 0, sizeof channels);
+	EnterCriticalSection(&statLock);
+	memset(&stat, 0, sizeof stat);
+	statPrev = stat;
+	latMaxUs = 0;
+	QueryPerformanceCounter(&statOpened);
+	statOpenedMs = unixMs();
+	statPrevTime = statOpened;
+	LeaveCriticalSection(&statLock);
 	opened = 1;
+	if (!CreateTimerQueueTimer(&statsTimer, timerQueue, statsTick, NULL, 1000, 1000, WT_EXECUTEDEFAULT))
+		statsTimer = NULL;
+	writeStats(1);
 	*pDeviceID = 1;
 	LEAVE(STATUS_NOERROR);
 }
@@ -358,6 +504,11 @@ long API PassThruClose(unsigned long DeviceID)
 		}
 	}
 	opened = 0;
+	if (statsTimer) {
+		DeleteTimerQueueTimer(timerQueue, statsTimer, INVALID_HANDLE_VALUE);
+		statsTimer = NULL;
+	}
+	writeStats(0);
 	tpClose();
 	LEAVE(STATUS_NOERROR);
 }

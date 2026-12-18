@@ -17,7 +17,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 
-#define DLL_VERSION "1.2.1"
+#define DLL_VERSION "1.3.0"
 
 #define STATUS_NOERROR 0x00
 #define ERR_NOT_SUPPORTED 0x01
@@ -64,6 +64,8 @@ unsigned long timestampUs(void);
 /* A frame received from the bus: queued on every channel whose filters pass
  * it. m->timestamp is set here. Any thread. */
 void canDeliver(canmsg *m);
+/* A transport had to repeat something to get through (live statistics). */
+void statRetry(void);
 
 /* ---- provided by the transport ---- */
 

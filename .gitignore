@@ -20,3 +20,7 @@ CDF_VAS6154_Mask.xml
 
 # Release zips (made by CI)
 /VASMask-*.zip
+
+# Live CAN statistics written by the J2534 drivers
+*.stats
+*.stats.tmp

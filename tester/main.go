@@ -76,21 +76,23 @@ const (
 	bsGroupBox      = 0x0007
 	wsClipSiblings  = 0x04000000
 
-	idTest      = 101
-	idInstall   = 102
-	idUninstall = 103
-	idOpenLog   = 104
-	idHexcan    = 105
-	idDumbMode  = 106
-	idHexcanLog = 107
-	idHexcanRun = 108
-	idDetect    = 109
-	idSettings  = 110
-	idScan      = 111
-	idElm       = 112
-	idElmRun    = 113
-	idElmLog    = 114
-	idElmFind   = 115
+	idTest       = 101
+	idInstall    = 102
+	idUninstall  = 103
+	idOpenLog    = 104
+	idHexcan     = 105
+	idDumbMode   = 106
+	idHexcanLog  = 107
+	idHexcanRun  = 108
+	idDetect     = 109
+	idSettings   = 110
+	idScan       = 111
+	idElm        = 112
+	idElmRun     = 113
+	idElmLog     = 114
+	idElmFind    = 115
+	idStatsClear = 116
+	wmTimer      = 0x0113
 )
 
 type wndClassEx struct {
@@ -394,7 +396,12 @@ func layout(w, h int32) {
 	}
 	pMoveWindow.Call(hwndStatus, pad, uintptr(y), uintptr(w-pad*2), 48, 1)
 	top := y + 48 + pad
-	pMoveWindow.Call(hwndLog, pad, uintptr(top), uintptr(w-pad*2), uintptr(h-top-pad), 1)
+	bottom := h - pad
+	if statsText != 0 {
+		bottom -= statsPanelHeight + pad
+		layoutStats(bottom+pad, w)
+	}
+	pMoveWindow.Call(hwndLog, pad, uintptr(top), uintptr(w-pad*2), uintptr(bottom-top), 1)
 }
 
 func wndProc(hwnd uintptr, m uint32, wp, lp uintptr) uintptr {
@@ -409,6 +416,11 @@ func wndProc(hwnd uintptr, m uint32, wp, lp uintptr) uintptr {
 			r, _, _ := pGetSysColorBrush.Call(15)
 			return r
 		}
+	case wmTimer:
+		if wp == statsTimerID {
+			refreshStats()
+		}
+		return 0
 	case wmCommand:
 		switch wp & 0xFFFF {
 		case idTest:
@@ -431,6 +443,8 @@ func wndProc(hwnd uintptr, m uint32, wp, lp uintptr) uintptr {
 			showSettings()
 		case idScan:
 			doScan()
+		case idStatsClear:
+			clearStats()
 		case idHexcanLog:
 			exec.Command("notepad.exe", hexDrv.log()).Start()
 		case idHexcan:
@@ -526,9 +540,13 @@ func main() {
 	if hexDrv.available() {
 		title = "VAS6154 Mask v" + version + " for VAS5054A, HEX-V2 and ELM327 (" + plat.name + ")"
 	}
+	winH := 840
+	if hexDrv.available() || elmDrv.available() {
+		winH = 960 // room for the live statistics panel under the log
+	}
 	hwndMain, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("VAS6154Mask"))),
 		uintptr(unsafe.Pointer(u16(title))), wsOverlappedWin|wsVisible,
-		0x80000000, 0x80000000, 1000, 840, 0, 0, hInst, 0)
+		0x80000000, 0x80000000, 1000, uintptr(winH), 0, 0, hInst, 0)
 
 	// Button font; small enough for "Install into ODIS + ContiTool" on a quarter-width button.
 	uiFont, _, _ := pCreateFontW.Call(^uintptr(13), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(u16("Segoe UI"))))
@@ -581,8 +599,11 @@ func main() {
 		0, 0, 0, 0, hwndMain, 0, hInst, 0)
 	pSendMessageW.Call(hwndLog, wmSetFont, monoFont, 1)
 	pSendMessageW.Call(hwndLog, 0x00C5, 0, 0) // EM_LIMITTEXT: no limit
+	createStatsPanel(hInst, uiFont, monoFont, control)
 
-	layout(984, 801)
+	var rc [4]int32
+	pGetClientRect.Call(hwndMain, uintptr(unsafe.Pointer(&rc)))
+	layout(rc[2], rc[3])
 	pShowWindow.Call(hwndMain, 5)
 
 	logLine("Shim: %s", dist.dll)

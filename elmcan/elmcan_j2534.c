@@ -260,8 +260,11 @@ static int acquirePrompt(void)
 	if (!b)
 		return 1;
 	DWORD start = GetTickCount();
+	int tries = 0;
 	do {
 		/* Any character stops the ELM; at the prompt it ignores a space. */
+		if (tries++)
+			statRetry();
 		if (!writeRaw(" "))
 			break;
 		if (WaitForSingleObject(promptEvent, 100) == WAIT_OBJECT_0)
