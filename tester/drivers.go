@@ -15,8 +15,8 @@ import (
 // every J2534 device of the 32-bit registry view as a J2534 module, and the
 // 64-bit shim masks the one whose name contains an entry of MatchName as a VAS6154A.
 type driver struct {
-	label  string // GUI name: "HEX-V2", "ELM327"
-	noun   string // "cable", "dongle"
+	label  string // GUI name: "HEX-V2", "ELM327", "SLCAN"
+	noun   string // "cable", "dongle", "adapter"
 	dir    string // folder next to the exe, also the base name of its ini and log
 	dll    string
 	tool   string // test tool in dir (hexcan_test.c)
@@ -33,7 +33,22 @@ var (
 	// specific so MatchName does not mask other vendors' "ELM327" J2534 drivers.
 	elmDrv = &driver{label: "ELM327", noun: "dongle", dir: "elmcan", dll: "VASMask_ELMCAN.dll", tool: "elmcan_test.exe",
 		key: `SOFTWARE\PassThruSupport.04.04\VASMask ELM327`, name: "VASMask ELM327", match: "VASMask ELM327", vendor: "VASMask"}
+	// Any Lawicel/SLCAN adapter on a COM port (CANable, USBtin, Lawicel CANUSB...).
+	slcDrv = &driver{label: "SLCAN", noun: "adapter", dir: "slcan", dll: "VASMask_SLCAN.dll", tool: "slcan_test.exe",
+		key: `SOFTWARE\PassThruSupport.04.04\VASMask SLCAN`, name: "VASMask SLCAN", match: "VASMask SLCAN", vendor: "VASMask"}
+	// Every VASMask J2534 driver, in the order of the main window's sections.
+	allDrivers = []*driver{hexDrv, elmDrv, slcDrv}
 )
+
+// anyDriver: at least one cable driver is shipped and usable.
+func anyDriver() bool {
+	for _, d := range allDrivers {
+		if d.available() {
+			return true
+		}
+	}
+	return false
+}
 
 func (d *driver) path(dir string) string { return filepath.Join(dir, d.dir, d.dll) }
 func (d *driver) ini() string            { return filepath.Join(exeDir, d.dir, d.dir+".ini") }

@@ -35,6 +35,15 @@ mkdir -p dist/elmcan
 rm -f dist/elmcan/*.lib dist/elmcan/*.pdb
 [ -f dist/elmcan/elmcan.ini ] || cp elmcan/elmcan.ini dist/elmcan/
 
+# SLCAN (CANable, USBtin, Lawicel CANUSB...) J2534 driver, same core, 32-bit for the same reason.
+mkdir -p dist/slcan
+"$ZIG" cc -target x86-windows-gnu -O2 -shared -Wall \
+	-o dist/slcan/VASMask_SLCAN.dll slcan/slcan_j2534.c j2534/j2534_core.c slcan/slcan.def
+"$ZIG" cc -target x86-windows-gnu -O2 -Wall -DSLCAN \
+	-o dist/slcan/slcan_test.exe hexcan/test/hexcan_test.c
+rm -f dist/slcan/*.lib dist/slcan/*.pdb
+[ -f dist/slcan/slcan.ini ] || cp slcan/slcan.ini dist/slcan/
+
 [ -f dist/x86/vas6154shim.ini ] || cp shim/vas6154shim.ini dist/x86/
 [ -f dist/vas6154shim.ini ] || cp shim/vas6154shim64.ini dist/vas6154shim.ini
 

@@ -35,7 +35,7 @@ section shows an orange step only once you started it, so a VAS5054A user only s
 ODIS section asking for something.
 
 **1. Install into ODIS + ContiTool** is needed once, for every interface; registering a
-HEX-V2 or ELM327 later does not need it again. It is needed again (the button turns orange
+HEX-V2, ELM327 or SLCAN adapter later does not need it again. It is needed again (the button turns orange
 and says why) after an update of VASMask, when VASMask is moved to another folder, or when
 ODIS or **Restore original** reset the D-PDU API entries.
 
@@ -108,10 +108,45 @@ transfers may time out. CAN only, 500/250/125/100 kbit/s. The battery voltage is
 measured (`ATRV`, cached 5 s). `elmcan\elmcan.log` next to the driver (`Log=2` also
 logs every frame and dongle line); `elmcan\elmcan_test.exe` runs the test without the GUI.
 
+## SLCAN CAN adapter as VAS6154 (64-bit)
+
+A CAN adapter that speaks the Lawicel ASCII protocol ("SLCAN") on a COM port can stand in
+the same way: a CANable / CANable 2 with its slcan firmware, a USBtin, a Lawicel CANUSB
+(VCP driver), a Korlan, or an ESP32/STM32/Arduino SLCAN bridge. A CANable with the
+candleLight (gs_usb) firmware has no COM port: flash the slcan firmware first.
+`slcan\VASMask_SLCAN.dll` is a J2534 (04.04, raw CAN) driver that shares the HEX-V2
+driver's J2534 layer (`j2534\`):
+
+- setup: `C` (close), `Sn` (bit rate), `Z0` (no timestamps), `O` (open the channel);
+- receive: the adapter prints every frame on the bus, `tIIILDD..` / `TIIIIIIIILDD..`;
+- send: the same line. Lawicel-style firmware (USBtin, CANUSB) confirms each frame with
+  `z`/`Z` and refuses one with BEL (the driver tries twice more); CANable-style firmware
+  confirms nothing, which the driver notices on the first frame and stops waiting for.
+
+The adapter is wired to the OBD socket's CAN pins (6 = CAN-H, 14 = CAN-L, 4/5 = ground);
+most bare boards need an OBD cable for that.
+
+In `VAS6154Mask64.exe`, section "SLCAN CAN adapter":
+
+1. **Find SLCAN adapter** probes every COM port (`C`, `V`, `N`; the CAN channel is not
+   opened) and writes the port you pick into `slcan.ini`.
+2. **Run SLCAN test** (ignition on) sends TesterPresent to 0x7E0 and shows the replies.
+3. **Use SLCAN adapter as VAS6154** registers the driver under
+   `HKLM\SOFTWARE\WOW6432Node\PassThruSupport.04.04\VASMask SLCAN` and adds
+   `VASMask SLCAN` to `MatchName`.
+4. In the ODIS section: **1. Install into ODIS + ContiTool** (if it is not green yet), then **2. Run test**.
+
+Limits: CAN only, at 1000, 800, 500, 250, 125, 100, 50, 20 or 10 kbit/s; 11- and 29-bit ids;
+no remote or CAN FD frames. The battery voltage is not measured (`BatteryVoltage` in
+`slcan.ini`, default 12 V). Close other CAN programs (SavvyCAN, cangaroo...) first: only one
+program can open the COM port. `slcan\slcan.log` next to the driver (`Log=2` also logs every
+frame); `slcan\slcan_test.exe` runs the test without the GUI.
+
 ## Settings and version overrides
 
 **Settings / version overrides** in `VAS6154Mask.exe` / `VAS6154Mask64.exe` edits every
-key of `vas6154shim.ini` (and of `hexcan\hexcan.ini` when the HEX-V2 driver is shipped).
+key of `vas6154shim.ini` (and of `hexcan\hexcan.ini`, `elmcan\elmcan.ini` and `slcan\slcan.ini`
+when those drivers are shipped).
 Click a field to see what it does. Empty means the default. Restart ODIS/ContiTool after **Save**.
 
 `PDUGetVersion` passes the real VCI's data through. These keys replace single fields:
@@ -143,10 +178,11 @@ version of the 64-bit shim DLL (31.1, for ContiTool) is set at build time in `sh
 3. FTDI devices pinged with the HEX protocol: Ross-Tech model (HEX-V2, HEX-USB+CAN, HEX-NET,
    KII-USB, Micro-CAN, clones), firmware and whether the HEX-V2 driver can use it.
 4. COM ports: USB serial ports are probed for an ELM327/OBDLink (`ATZ`, `ATI`, `AT@1`,
-   `STI` at 38400/115200/9600 baud). Bluetooth and built-in ports are listed, not opened.
+   `STI` at 38400/115200/9600 baud), then for an SLCAN adapter (`C`, `V`, `N`). Bluetooth
+   and built-in ports are listed, not opened.
 
 Only HEX cables can be driven by the HEX-V2 driver, ELM327 dongles by the experimental
-ELM327 driver, and J2534 interfaces by the VW D-PDU API. Everything else is only reported. `VAS6154Mask64.exe -scan report.txt` runs the scan without the GUI.
+ELM327 driver, SLCAN adapters by the SLCAN driver, and J2534 interfaces by the VW D-PDU API. Everything else is only reported. `VAS6154Mask64.exe -scan report.txt` runs the scan without the GUI.
 
 ## Live statistics
 
@@ -163,7 +199,7 @@ results, not the CAN frames below them (those stay inside the Softing or VW driv
 - response time: from the request to its first result, average and peak;
 - refused requests (the D-PDU API did not take them) and error events (for example timeouts).
 
-**HEX-V2 and ELM327** (64-bit), in addition, per CAN frame from their J2534 driver:
+**HEX-V2, ELM327 and SLCAN** (64-bit), in addition, per CAN frame from their J2534 driver:
 
 - frames sent and received, and bytes sent and received with the average frame size
   (data bytes per frame);
@@ -171,15 +207,16 @@ results, not the CAN frames below them (those stay inside the Softing or VW driv
 - bus rate and bus load: the bits on the bus in kbit/s, frame overhead included, and as a
   share of the bit rate (an estimate from the frame lengths, without stuff bits; sent and
   received frames together);
-- frames that could not be sent, frames sent that the cable did not confirm (HEX-V2), and
-  retries (ELM327: extra tries to get the dongle back to its prompt);
+- frames that could not be sent, frames sent that the cable did not confirm (HEX-V2, and
+  SLCAN adapters that confirm frames), and retries (ELM327: extra tries to get the dongle
+  back to its prompt; SLCAN: frames repeated after the adapter refused them);
 - received frames dropped because a receive queue was full;
 - send time: how long a `PassThruWriteMsgs` frame takes, average and peak (an ELM327
   needs several AT commands per frame, so this is where it is slow).
 
 **Clear statistics** restarts the totals and peaks in the window; the interfaces keep counting.
 Each shim copy writes `<its DLL name>.stats` next to itself, the drivers
-`hexcan\hexcan.stats` / `elmcan\elmcan.stats`, once a second while in use and once more when
+`hexcan\hexcan.stats` / `elmcan\elmcan.stats` / `slcan\slcan.stats`, once a second while in use and once more when
 closed. The panel shows the shim copy and the cable driver that wrote last, and marks their
 numbers as not updated when the program using them has ended.
 

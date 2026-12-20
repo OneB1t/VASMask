@@ -26,9 +26,11 @@ import (
 //     (VID:PID table plus the names the devices report).
 //  3. FTDI devices pinged with the HEX protocol (hexcan_test.exe -detect), with
 //     the Ross-Tech model guessed from the USB name and the firmware it reports.
-//  4. USB COM ports probed for an ELM327-compatible adapter (ATZ / ATI).
+//  4. USB COM ports probed for an ELM327-compatible adapter (ATZ / ATI), then
+//     for a Lawicel/SLCAN CAN adapter (C / V / N).
 //
-// The VASMask HEX-V2 driver can only drive HEX cables. The other adapters
+// The VASMask HEX-V2 driver can only drive HEX cables, the ELM327 and SLCAN
+// drivers adapters on a COM port. The other adapters
 // are only reported, apart from J2534 ones, which the VW D-PDU API can use itself.
 
 const j2534Key = `SOFTWARE\PassThruSupport.04.04`
@@ -292,7 +294,10 @@ var knownUSB = map[usbID]struct{ kind, note string }{
 	{0x1A86, 0x55D4}: {"WCH CH9102 USB-serial", "newer ELM327 clones"},
 	{0x10C4, 0xEA60}: {"Silicon Labs CP210x USB-serial", "some ELM327 and K-line cables"},
 	{0x067B, 0x2303}: {"Prolific PL2303 USB-serial", "older ELM327 and KKL cables"},
-	{0x0483, 0x5740}: {"STM32 virtual COM port", "some OBD adapters (generic STM32 firmware)"},
+	{0x0483, 0x5740}: {"STM32 virtual COM port", "some OBD adapters and SLCAN CAN adapters (generic STM32 firmware)"},
+	{0x16D0, 0x117E}: {"CANable (slcan firmware)", "SLCAN CAN adapter: the SLCAN driver can use it"},
+	{0x1D50, 0x606F}: {"candleLight / CANable (gs_usb firmware)", "no COM port: flash the slcan firmware for the SLCAN driver"},
+	{0x04D8, 0x000A}: {"Microchip CDC serial (USBtin...)", "USBtin is an SLCAN CAN adapter"},
 }
 
 // diagKeywords: names in USB strings that mark a diagnostic adapter.
@@ -307,6 +312,7 @@ var diagKeywords = []struct{ re, kind string }{
 	{`(?i)scanmatik`, "Scanmatik"},
 	{`(?i)obdlink|scantool\.net|\bSTN\d{4}`, "OBDLink (STN)"},
 	{`(?i)\bELM ?327|\bELM\b`, "ELM327"},
+	{`(?i)canable|candlelight|usbtin|\bCANUSB\b|\bslcan\b|lawicel|korlan`, "SLCAN / CAN adapter"},
 	{`(?i)\bKKL\b|K-?line|409\.1`, "KKL / K-line cable"},
 	{`(?i)actia|multi-?diag`, "Actia"},
 	{`(?i)\btexa\b|dataplug|navigator ?(txt|nano)`, "TEXA (proprietary protocol)"},
@@ -612,19 +618,22 @@ func runScan(log func(string, ...any)) string {
 		summary = append(summary, fmt.Sprintf("%d FTDI (%d HEX)", len(ftdi), hex))
 	}
 
-	log("== COM ports (ELM327 probe: ATZ/ATI on USB serial ports) ==")
+	log("== COM ports (ELM327 probe: ATZ/ATI, then SLCAN probe: C/V/N on USB serial ports) ==")
 	ports := scanSerialPorts()
-	elm := 0
+	elm, slc := 0, 0
 	for _, p := range ports {
 		log("  %s  %s  %s", p.port, p.name, p.via)
 		log("      %s", p.result)
-		if p.baud != 0 {
+		switch {
+		case p.slcan:
+			slc++
+		case p.baud != 0:
 			elm++
 		}
 	}
 	if len(ports) == 0 {
 		log("  none")
 	}
-	summary = append(summary, fmt.Sprintf("%d COM (%d ELM327)", len(ports), elm))
+	summary = append(summary, fmt.Sprintf("%d COM (%d ELM327, %d SLCAN)", len(ports), elm, slc))
 	return strings.Join(summary, ", ")
 }

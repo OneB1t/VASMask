@@ -2,7 +2,8 @@
  * Shared part of the VASMask SAE J2534-1 (04.04) raw CAN drivers: the
  * PassThru API, channels, filters, receive queues, loopback and periodic
  * messages. Each driver DLL links this with one transport (the cable): the
- * HEX-V2 (hexcan/) or an ELM327 dongle such as the Vgate iCar Pro (elmcan/).
+ * HEX-V2 (hexcan/), an ELM327 dongle such as the Vgate iCar Pro (elmcan/) or
+ * a Lawicel/SLCAN CAN adapter such as the CANable (slcan/).
  *
  * Only raw CAN (CAN and CAN_PS) is offered: the VW D-PDU API runs ISO-TP,
  * TP2.0 and TP1.6 itself on top of raw CAN through J2534.

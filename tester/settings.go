@@ -10,7 +10,7 @@ import (
 )
 
 // "Settings" window: every key of vas6154shim.ini ([shim]) and, with the HEX-V2
-// and ELM327 drivers, of hexcan.ini ([hexcan]) and elmcan.ini ([elmcan]) as a text field. Empty = the default (for the
+// ELM327 and SLCAN drivers, of hexcan.ini ([hexcan]), elmcan.ini ([elmcan]) and slcan.ini ([slcan]) as a text field. Empty = the default (for the
 // PDUGetVersion overrides: the real value of the VCI). The shim and the driver
 // read their ini when they are loaded, so ODIS has to be restarted after Save.
 
@@ -120,6 +120,19 @@ func shimColumns() []settingColumn {
 				{"ResponseTimeout", "ms the dongle listens for replies after sending a frame (ATST, max 1020). Default 1000.", kNum},
 				{"Log", "0 = off, 1 = calls and setup, 2 = also every CAN frame and ELM line.", kNum},
 				{"LogFile", "Other path for elmcan.log (empty = next to the DLL).", kText},
+			}})
+	}
+	if slcDrv.available() {
+		cols = append(cols, settingColumn{title: "SLCAN driver (slcan\\slcan.ini)", section: "slcan", ini: slcDrv.ini,
+			below: hexDrv.available() || elmDrv.available(),
+			fields: []settingField{
+				{"Port", "COM port of the adapter, e.g. COM7. \"1. Find SLCAN adapter\" fills this and Baud.", kText},
+				{"Baud", "Serial speed (USB CDC adapters such as the CANable ignore it). Default 115200.", kNum},
+				{"CommandTimeout", "ms to wait for the answer to a command (C, Sn, O, V, N). Default 500.", kNum},
+				{"AckTimeout", "ms to wait for the adapter to confirm a frame (z/Z). Default 100.", kNum},
+				{"BatteryVoltage", "mV reported by READ_VBATT (an SLCAN adapter cannot measure it). Default 12000.", kNum},
+				{"Log", "0 = off, 1 = calls and setup, 2 = also every CAN frame and adapter line.", kNum},
+				{"LogFile", "Other path for slcan.log (empty = next to the DLL).", kText},
 			}})
 	}
 	return cols

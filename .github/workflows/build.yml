@@ -56,6 +56,28 @@ jobs:
             $stats; exit 1
           }
 
+      # The SLCAN driver against an adapter simulator on a named pipe
+      # (slcan/test/fake_slcan.c), once Lawicel-style (confirms every frame)
+      # and once CANable-style (answers only V).
+      - name: Test SLCAN driver
+        run: |
+          $t = 'build\slcansim'
+          New-Item -ItemType Directory -Force $t | Out-Null
+          Copy-Item dist\slcan\VASMask_SLCAN.dll, dist\slcan\slcan_test.exe $t
+          zig cc -target x86-windows-gnu -O2 -Wall -o $t\fake_slcan.exe slcan\test\fake_slcan.c
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "[slcan]`r`nPort=\\.\pipe\vasmask_slcan`r`nLog=2" | Set-Content -Encoding ascii $t\slcan.ini
+          foreach ($mode in @('', '-silent')) {
+            $simArgs = @{ FilePath = "$t\fake_slcan.exe"; PassThru = $true; NoNewWindow = $true }
+            if ($mode) { $simArgs.ArgumentList = $mode }
+            $sim = Start-Process @simArgs
+            Start-Sleep -Milliseconds 500
+            & "$t\slcan_test.exe"
+            $rc = $LASTEXITCODE
+            $sim.WaitForExit(5000) | Out-Null
+            if ($rc -ne 0 -or $sim.ExitCode -ne 0) { Get-Content $t\slcan.log; exit 1 }
+          }
+
       - name: Package
         id: package
         run: |

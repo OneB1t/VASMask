@@ -51,13 +51,13 @@ var (
 	stepOfBtn   = map[uintptr]string{}  // button -> step key ("hex1", "odis2"...)
 	stepInfos   = map[string]stepInfo{} // step key -> state
 	stepBrushes = map[uintptr]uintptr{} // colour -> GDI brush
-	testResults = map[string]string{}   // "hexcan", "elmcan", "odis" -> "ok" / "failed"
+	testResults = map[string]string{}   // "hexcan", "elmcan", "slcan", "odis" -> "ok" / "failed"
 	stateFile   string
 )
 
 func loadTestResults() {
 	stateFile = filepath.Join(exeDir, "vas6154mask.state")
-	for _, k := range []string{"hexcan", "elmcan", "odis"} {
+	for _, k := range []string{"hexcan", "elmcan", "slcan", "odis"} {
 		if v := iniGet(stateFile, "tests", k, ""); v != "" {
 			testResults[k] = v
 		}
@@ -154,6 +154,7 @@ func computeSteps() map[string]stepInfo {
 	hexIni := hexDrv.ini()
 	cable(hexDrv, "hex", iniGet(hexIni, "hexcan", "Serial", "") != "" || iniGet(hexIni, "hexcan", "Description", "") != "")
 	cable(elmDrv, "elm", iniGet(elmDrv.ini(), "elmcan", "Port", "") != "")
+	cable(slcDrv, "slc", iniGet(slcDrv.ini(), "slcan", "Port", "") != "")
 
 	installed, why := installStatus()
 	t := lastTest("odis")

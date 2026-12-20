@@ -146,3 +146,20 @@ func TestRealDisplay(t *testing.T) {
 		t.Errorf("unknown = %q", s)
 	}
 }
+
+func TestSlcanLine(t *testing.T) {
+	for in, want := range map[string]string{
+		"V1013\r":        "V1013",
+		"\r\aV0107\r":    "V0107",
+		"NA123\r":        "NA123",
+		"\r":             "",
+		"\a":             "",
+		"b1a2c3d main\r": "b1a2c3d main",
+		"\x8f\x03\xfe\r": "",
+		"":               "",
+	} {
+		if got := slcanLine(in); got != want {
+			t.Errorf("slcanLine(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

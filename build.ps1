@@ -40,6 +40,15 @@ Run $zig @('cc', '-target', 'x86-windows-gnu', '-O2', '-Wall', '-DELMCAN',
 Remove-Item dist\elmcan\*.lib, dist\elmcan\*.pdb -ErrorAction SilentlyContinue
 if (-not (Test-Path dist\elmcan\elmcan.ini)) { Copy-Item elmcan\elmcan.ini dist\elmcan\ }
 
+# SLCAN (CANable, USBtin, Lawicel CANUSB...) J2534 driver, same core, 32-bit for the same reason.
+New-Item -ItemType Directory -Force dist\slcan | Out-Null
+Run $zig @('cc', '-target', 'x86-windows-gnu', '-O2', '-shared', '-Wall',
+	'-o', 'dist\slcan\VASMask_SLCAN.dll', 'slcan\slcan_j2534.c', 'j2534\j2534_core.c', 'slcan\slcan.def')
+Run $zig @('cc', '-target', 'x86-windows-gnu', '-O2', '-Wall', '-DSLCAN',
+	'-o', 'dist\slcan\slcan_test.exe', 'hexcan\test\hexcan_test.c')
+Remove-Item dist\slcan\*.lib, dist\slcan\*.pdb -ErrorAction SilentlyContinue
+if (-not (Test-Path dist\slcan\slcan.ini)) { Copy-Item slcan\slcan.ini dist\slcan\ }
+
 if (-not (Test-Path dist\x86\vas6154shim.ini)) { Copy-Item shim\vas6154shim.ini dist\x86\ }
 if (-not (Test-Path dist\vas6154shim.ini)) { Copy-Item shim\vas6154shim64.ini dist\vas6154shim.ini }
 

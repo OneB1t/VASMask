@@ -12,15 +12,17 @@ import (
 )
 
 // COM-port part of "Scan all cables": every present serial port, and on the
-// USB ones (USB or FTDIBUS enumerator) an ELM327 probe. Bluetooth and built-in
-// ports are listed but not opened: opening a Bluetooth port can block for a
-// long time while Windows tries to connect ("Find ELM327 dongle" probes them too).
+// USB ones (USB or FTDIBUS enumerator) an ELM327 probe, then an SLCAN probe.
+// Bluetooth and built-in ports are listed but not opened: opening a Bluetooth
+// port can block for a long time while Windows tries to connect ("Find ELM327
+// dongle" and "Find SLCAN adapter" probe them too).
 
 type serialPort struct {
 	port, name, via, result string
 	enum                    string // USB, FTDIBUS, BTHENUM, ACPI...
-	baud                    uint32 // an ELM327 answered at this rate (0 = none)
+	baud                    uint32 // an ELM327 or SLCAN adapter answered at this rate (0 = none)
 	rawCAN                  bool   // it accepts what the ELM327 driver needs
+	slcan                   bool   // a Lawicel/SLCAN adapter answered
 }
 
 type dcb struct {
@@ -79,6 +81,14 @@ func scanSerialPorts() []serialPort {
 			probeELM(p)
 			if p.baud != 0 {
 				p.result += `; "Find ELM327 dongle" can set it up for the ELM327 driver`
+				continue
+			}
+			elm := p.result
+			probeSLCAN(p)
+			if p.slcan {
+				p.result += `; "Find SLCAN adapter" can set it up for the SLCAN driver`
+			} else {
+				p.result = elm + "; " + p.result
 			}
 		} else {
 			p.result = "not opened (" + p.enum + " port)"
@@ -90,10 +100,13 @@ func scanSerialPorts() []serialPort {
 	return out
 }
 
-// findELMPorts probes every COM port, Bluetooth ones too, at the same time:
+// findELMPorts probes every COM port, Bluetooth ones too, for an ELM327.
+func findELMPorts() []serialPort { return probePorts(probeELM) }
+
+// probePorts runs probe on every COM port, Bluetooth ones too, at the same time:
 // opening a Bluetooth port connects to the device, which takes seconds and
 // blocks for long when it is off or out of range.
-func findELMPorts() []serialPort {
+func probePorts(probe func(*serialPort)) []serialPort {
 	ports := comPorts()
 	var wg sync.WaitGroup
 	for i := range ports {
@@ -101,7 +114,7 @@ func findELMPorts() []serialPort {
 		go func(p *serialPort) {
 			defer wg.Done()
 			done := make(chan serialPort, 1)
-			go func(q serialPort) { probeELM(&q); done <- q }(*p)
+			go func(q serialPort) { probe(&q); done <- q }(*p)
 			select {
 			case q := <-done:
 				*p = q
@@ -126,30 +139,50 @@ func probeELM(p *serialPort) {
 	p.result = elmProbe(p)
 }
 
-func elmProbe(p *serialPort) string {
+// openProbe opens a COM port for a probe; on failure it returns the result text.
+func openProbe(p *serialPort) (syscall.Handle, string) {
 	h, err := syscall.CreateFile(u16(`\\.\`+p.port), syscall.GENERIC_READ|syscall.GENERIC_WRITE, 0, nil,
 		syscall.OPEN_EXISTING, 0, 0)
 	if err != nil {
 		if err == syscall.ERROR_ACCESS_DENIED {
-			return "in use by another program"
+			return 0, "in use by another program"
 		}
-		return "cannot open: " + err.Error()
+		return 0, "cannot open: " + err.Error()
 	}
-	defer syscall.CloseHandle(h)
 	to := commTimeouts{ReadIntervalTimeout: 50, ReadTotalTimeoutConstant: 200, WriteTotalTimeoutConstant: 500}
 	pSetCommTimeouts.Call(uintptr(h), uintptr(unsafe.Pointer(&to)))
+	return h, ""
+}
+
+// setBaud sets 8N1 at baud with DTR and RTS on and empties the buffers.
+// ok is false when the port is not a serial port at all (fatal) or does not take the rate.
+func setBaud(h syscall.Handle, baud uint32) (ok bool, fatal string) {
+	var d dcb
+	d.DCBlength = uint32(unsafe.Sizeof(d))
+	if r, _, _ := pGetCommState.Call(uintptr(h), uintptr(unsafe.Pointer(&d))); r == 0 {
+		return false, "not a serial port (GetCommState failed)"
+	}
+	d.BaudRate, d.ByteSize, d.Parity, d.StopBits = baud, 8, 0, 0
+	d.flags = 1 | 1<<4 | 1<<12 // fBinary, DTR on, RTS on
+	if r, _, _ := pSetCommState.Call(uintptr(h), uintptr(unsafe.Pointer(&d))); r == 0 {
+		return false, ""
+	}
+	pPurgeComm.Call(uintptr(h), 0xF)
+	return true, ""
+}
+
+func elmProbe(p *serialPort) string {
+	h, why := openProbe(p)
+	if why != "" {
+		return why
+	}
+	defer syscall.CloseHandle(h)
 	for _, baud := range []uint32{38400, 115200, 9600} {
-		var d dcb
-		d.DCBlength = uint32(unsafe.Sizeof(d))
-		if r, _, _ := pGetCommState.Call(uintptr(h), uintptr(unsafe.Pointer(&d))); r == 0 {
-			return "not a serial port (GetCommState failed)"
-		}
-		d.BaudRate, d.ByteSize, d.Parity, d.StopBits = baud, 8, 0, 0
-		d.flags = 1 | 1<<4 | 1<<12 // fBinary, DTR on, RTS on
-		if r, _, _ := pSetCommState.Call(uintptr(h), uintptr(unsafe.Pointer(&d))); r == 0 {
+		if ok, fatal := setBaud(h, baud); fatal != "" {
+			return fatal
+		} else if !ok {
 			continue
 		}
-		pPurgeComm.Call(uintptr(h), 0xF)
 		elmCommand(h, "", 300) // flush a half-typed line
 		reply := elmCommand(h, "ATZ", 2000)
 		if !strings.Contains(strings.ToUpper(reply), "ELM") && !strings.Contains(strings.ToUpper(reply), "STN") {
@@ -221,4 +254,95 @@ func oneLine(s string) string {
 		parts = append(parts, l)
 	}
 	return strings.Join(parts, " ")
+}
+
+// probeSLCAN looks for a Lawicel/SLCAN adapter (CANable slcan firmware, USBtin,
+// CANUSB...) on p: C (close the channel, answered with CR or BEL by
+// Lawicel-style firmware), V (version) and N (serial). CANable-style firmware
+// answers only V. The CAN channel is never opened. Sets p.result, p.baud, p.slcan.
+func probeSLCAN(p *serialPort) {
+	p.result = slcanProbe(p)
+}
+
+func slcanProbe(p *serialPort) string {
+	h, why := openProbe(p)
+	if why != "" {
+		return why
+	}
+	defer syscall.CloseHandle(h)
+	// USB CDC adapters (CANable, USBtin) take any rate; FTDI-based ones need theirs.
+	for _, baud := range []uint32{115200, 1000000, 3000000} {
+		if ok, fatal := setBaud(h, baud); fatal != "" {
+			return fatal
+		} else if !ok {
+			continue
+		}
+		slcanCommand(h, "\r", 200) // end a half-typed command
+		c := slcanCommand(h, "C", 300)
+		v := slcanCommand(h, "V", 500)
+		if strings.Contains(c+v, ">") || strings.Contains(strings.ToUpper(c+v), "ELM") {
+			return `answers as an ELM327, not SLCAN (use "Find ELM327 dongle")`
+		}
+		ver := slcanLine(v)
+		if ver == "?" || ver == "V" {
+			ver = ""
+		}
+		// Lawicel-style firmware answers C with CR or BEL (the channel was not open).
+		answered := c != "" && strings.Trim(c, "\r\a") == ""
+		if ver == "" && !answered {
+			continue
+		}
+		serial := slcanLine(slcanCommand(h, "N", 300))
+		p.baud, p.slcan = baud, true
+		res := "SLCAN adapter at " + itoa(int(baud)) + " baud"
+		if ver != "" {
+			res += ": version " + ver
+		}
+		if serial != "" && serial != "?" {
+			res += ", serial " + serial
+		}
+		if !answered {
+			res += " (CANable-style firmware: answers only V)"
+		}
+		return res
+	}
+	return "no SLCAN answer at 115200/1000000/3000000 baud"
+}
+
+// slcanCommand sends cmd + CR and reads until a reply ends (CR or BEL) or ms elapse.
+func slcanCommand(h syscall.Handle, cmd string, ms int) string {
+	var n uint32
+	b := []byte(cmd + "\r")
+	syscall.WriteFile(h, b, &n, nil)
+	var out []byte
+	buf := make([]byte, 256)
+	end := time.Now().Add(time.Duration(ms) * time.Millisecond)
+	for time.Now().Before(end) {
+		if syscall.ReadFile(h, buf, &n, nil) != nil {
+			break
+		}
+		out = append(out, buf[:n]...)
+		if len(out) > 0 && (out[len(out)-1] == '\r' || out[len(out)-1] == '\a') {
+			break
+		}
+	}
+	return string(out)
+}
+
+// slcanLine is the first line of an SLCAN reply, "" when it has none or holds
+// anything but printable ASCII (noise at a wrong baud rate).
+func slcanLine(s string) string {
+	for _, l := range strings.FieldsFunc(s, func(r rune) bool { return r == '\r' || r == '\n' || r == '\a' }) {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+		for _, r := range l {
+			if r < 0x20 || r > 0x7E {
+				return ""
+			}
+		}
+		return l
+	}
+	return ""
 }

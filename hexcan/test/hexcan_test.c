@@ -20,10 +20,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Built a second time with -DELMCAN as elmcan_test.exe: the same test for the
- * ELM327 driver (-switch and -detect are HEX-V2 only). */
+/* Built again with -DELMCAN as elmcan_test.exe and with -DSLCAN as
+ * slcan_test.exe: the same test for the ELM327 and SLCAN drivers (-switch and
+ * -detect are HEX-V2 only). */
 #ifdef ELMCAN
 #define DRIVER_DLL "VASMask_ELMCAN.dll"
+#elif defined(SLCAN)
+#define DRIVER_DLL "VASMask_SLCAN.dll"
 #else
 #define DRIVER_DLL "VASMask_HEXCAN.dll"
 #endif

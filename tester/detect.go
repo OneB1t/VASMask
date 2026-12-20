@@ -14,6 +14,8 @@ import (
 //     many different names and serials.
 //   - "Find ELM327 dongle" probes every COM port, Bluetooth ones too, for an ELM327
 //     that takes raw CAN and writes the chosen port into elmcan.ini.
+//   - "Find SLCAN adapter" probes every COM port for a Lawicel/SLCAN adapter
+//     (CANable, USBtin...) and writes the chosen port into slcan.ini.
 
 const (
 	idDetAgain = 201
@@ -43,6 +45,7 @@ type detItem struct {
 }
 
 type finder struct {
+	drv            *driver // its test result is forgotten when another device is chosen
 	title, working string
 	find           func() (items []detItem, info string) // runs off the GUI thread
 	use            func(i int) (status string, err error)
@@ -68,6 +71,7 @@ var (
 // ---------------- HEX-V2 cable ----------------
 
 var hexFinder = &finder{
+	drv:     hexDrv,
 	title:   "Detect HEX-V2 cable",
 	working: "Detecting: each FTDI device gets the HEX cable's ping (close VCDS and ODIS first)...",
 	find:    findHex,
@@ -157,6 +161,7 @@ func useHex(i int) (string, error) {
 // ---------------- ELM327 dongle ----------------
 
 var elmFinder = &finder{
+	drv:   elmDrv,
 	title: "Find ELM327 dongle",
 	working: "Searching every COM port for an ELM327 (Bluetooth ports connect to the device: up to 25 s). " +
 		"Pair the dongle in Windows first, plug it into the car, close other OBD programs...",
@@ -219,6 +224,66 @@ func useELM(i int) (string, error) {
 		return "ELM327 set to " + p.port + ", but it rejects commands the driver needs; the test will likely fail.", nil
 	}
 	return "ELM327 set to " + p.port + ". Next: \"2. Run ELM327 test\" (in the car, ignition on).", nil
+}
+
+// ---------------- SLCAN adapter ----------------
+
+var slcFinder = &finder{
+	drv:   slcDrv,
+	title: "Find SLCAN adapter",
+	working: "Searching every COM port for an SLCAN adapter (CANable, USBtin, CANUSB...; Bluetooth ports connect " +
+		"to the device: up to 25 s). Close other CAN programs (SavvyCAN, cangaroo...)...",
+	find: findSLCAN,
+	use:  useSLCAN,
+}
+
+var slcPorts []serialPort
+
+func findSLCAN() ([]detItem, string) {
+	ports := probePorts(probeSLCAN)
+	slcPorts = ports
+	cur := iniGet(slcDrv.ini(), "slcan", "Port", "")
+	var items []detItem
+	found := 0
+	logLine("Find SLCAN adapter: %d COM port(s)", len(ports))
+	for _, p := range ports {
+		if p.slcan {
+			found++
+		}
+		name := p.name
+		if p.enum == "BTHENUM" {
+			name = "Bluetooth: " + name
+		}
+		items = append(items, detItem{line: p.port + "  " + name + "   -> " + p.result,
+			current: strings.EqualFold(p.port, cur), good: p.slcan})
+		logLine("  %s  %s  %s: %s", p.port, p.name, p.via, p.result)
+	}
+	switch {
+	case len(ports) == 0:
+		return items, "No COM port. Plug in the adapter (a CANable needs its slcan firmware, not candleLight), then \"Search again\"."
+	case found == 0:
+		return items, "No SLCAN adapter answered. A CANable with candleLight (gs_usb) firmware has no COM port: " +
+			"flash the slcan firmware. Close other programs that use the port."
+	}
+	return items, "Found " + itoa(found) + " SLCAN adapter(s). Select it and press \"Use selected\". " +
+		"\"> \" = the port the driver uses now."
+}
+
+func useSLCAN(i int) (string, error) {
+	p := slcPorts[i]
+	if !p.slcan {
+		return "", errors.New("No SLCAN adapter answered on " + p.port + ": select a line that says SLCAN.")
+	}
+	ini := slcDrv.ini()
+	err := iniSet(ini, "slcan", "Port", p.port)
+	if err == nil {
+		err = iniSet(ini, "slcan", "Baud", itoa(int(p.baud)))
+	}
+	if err != nil {
+		return "", err
+	}
+	logLine("SLCAN: driver now uses %s at %d baud (%s).", p.port, p.baud, ini)
+	return "SLCAN adapter set to " + p.port + ". Next: \"2. Run SLCAN test\" (in the car, ignition on).", nil
 }
 
 // ---------------- window ----------------
@@ -299,11 +364,7 @@ func useSelected() {
 	}
 	setStatus(status, 0x208020)
 	// Another cable or port: its test has to be run again.
-	if detFinder == hexFinder {
-		setTestResult(hexDrv.dir, "")
-	} else {
-		setTestResult(elmDrv.dir, "")
-	}
+	setTestResult(detFinder.drv.dir, "")
 	pDestroyWindow.Call(detWnd)
 }
 

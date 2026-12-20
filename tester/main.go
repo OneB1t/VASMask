@@ -3,7 +3,7 @@
 // Build one per D-PDU API bitness (see build.sh); each exe tests and installs
 // the shim DLL of its own bitness next to it:
 //
-//	GOARCH=amd64 -> dist\VAS6154Mask64.exe   (VW D-PDU API, 64-bit ODIS, HEX-V2)
+//	GOARCH=amd64 -> dist\VAS6154Mask64.exe   (VW D-PDU API, 64-bit ODIS, HEX-V2, ELM327, SLCAN)
 //	GOARCH=386   -> dist\x86\VAS6154Mask.exe (Softing D-PDU API, 32-bit ODIS)
 package main
 
@@ -92,6 +92,10 @@ const (
 	idElmFind    = 115
 	idStatsClear = 116
 	idLegend     = 117
+	idSlc        = 118
+	idSlcRun     = 119
+	idSlcLog     = 120
+	idSlcFind    = 121
 	wmTimer      = 0x0113
 )
 
@@ -127,13 +131,15 @@ type shellExecuteInfo struct {
 var (
 	hwndMain, hwndStatus, hwndLog, hwndLegend uintptr
 	// rows[0]: ODIS section (install, test), rows[1]: HEX-V2 section, rows[3]: ELM327
-	// section (both 64-bit only), rows[2]: tools for every interface (scan, settings);
-	// one group box each, shown in rowOrder: tools, cables, ODIS as the last step.
-	rows        [4][]uintptr
-	groups      [4]uintptr
-	rowOrder    = []int{2, 1, 3, 0}
+	// section, rows[4]: SLCAN section (cables: 64-bit only), rows[2]: tools for every
+	// interface (scan, settings); one group box each, shown in rowOrder: tools,
+	// cables, ODIS as the last step.
+	rows        [5][]uintptr
+	groups      [5]uintptr
+	rowOrder    = []int{2, 1, 3, 4, 0}
 	hexToggle   uintptr
 	elmToggle   uintptr
+	slcToggle   uintptr
 	guiFont     uintptr // buttons and labels
 	guiMono     uintptr // log and device list
 	statusColor uintptr = 0x606060
@@ -246,16 +252,33 @@ func doElmTest() {
 		"no answer from the engine ECU on "+port+"; dongle in the car, ignition on? Try \"1. Find ELM327 dongle\" again")
 }
 
+// doSlcTest: the same TesterPresent test through the SLCAN driver. Without a
+// port yet, it opens "Find SLCAN adapter" (step 1) instead.
+func doSlcTest() {
+	port := iniGet(slcDrv.ini(), "slcan", "Port", "")
+	if port == "" {
+		setStatus("First find the adapter: pick it in this window, then run the test again.", 0x2020C0)
+		showDetect(slcFinder)
+		return
+	}
+	doDriverTool(slcDrv, "", "slcan", "SLCAN test", "Testing the SLCAN adapter on "+port+" (TesterPresent to the engine ECU, ignition on)...",
+		"WORKS - the SLCAN adapter sends and receives CAN frames; the engine ECU answered. Next: \"3. Use SLCAN adapter as VAS6154\".",
+		"no answer from the engine ECU on "+port+"; adapter wired to the OBD CAN pins (6/14), ignition on? Try \"1. Find SLCAN adapter\" again")
+}
+
 // toggleButton returns the register/remove button of driver d.
 func toggleButton(d *driver) uintptr {
-	if d == elmDrv {
+	switch d {
+	case elmDrv:
 		return elmToggle
+	case slcDrv:
+		return slcToggle
 	}
 	return hexToggle
 }
 
 func refreshInstallState() {
-	for _, d := range []*driver{hexDrv, elmDrv} {
+	for _, d := range allDrivers {
 		if !d.available() {
 			continue
 		}
@@ -374,7 +397,7 @@ func doElevated(arg, what string) {
 
 // registerArg is the driver an elevated "-<dir>-register" argument names.
 func registerArg(arg string) *driver {
-	for _, d := range []*driver{hexDrv, elmDrv} {
+	for _, d := range allDrivers {
 		if arg == "-"+d.dir+"-register" {
 			return d
 		}
@@ -483,6 +506,14 @@ func wndProc(hwnd uintptr, m uint32, wp, lp uintptr) uintptr {
 			exec.Command("notepad.exe", elmDrv.log()).Start()
 		case idElm:
 			toggleDriver(elmDrv)
+		case idSlcFind:
+			showDetect(slcFinder)
+		case idSlcRun:
+			doSlcTest()
+		case idSlcLog:
+			exec.Command("notepad.exe", slcDrv.log()).Start()
+		case idSlc:
+			toggleDriver(slcDrv)
 		}
 		return 0
 	case wmDestroy:
@@ -518,6 +549,10 @@ func main() {
 			err = elmDrv.enable(exeDir, dist)
 		case "-elmcan-unregister":
 			err = elmDrv.unregister()
+		case "-slcan-register":
+			err = slcDrv.enable(exeDir, dist)
+		case "-slcan-unregister":
+			err = slcDrv.unregister()
 		case "-j2534probe": // helper of "Scan all cables": opens one J2534 driver, prints one line
 			if len(os.Args) > 2 {
 				fmt.Println(j2534Probe(os.Args[2]))
@@ -565,8 +600,8 @@ func main() {
 	pRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
 	title := "VAS6154 Mask v" + version + " for VAS5054A (" + plat.name + ")"
-	if hexDrv.available() {
-		title = "VAS6154 Mask v" + version + " for VAS5054A, HEX-V2 and ELM327 (" + plat.name + ")"
+	if anyDriver() {
+		title = "VAS6154 Mask v" + version + " for VAS5054A, HEX-V2, ELM327 and SLCAN (" + plat.name + ")"
 	}
 	winH := 1000 // room for the legend, the step notes and the statistics panel
 	hwndMain, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("VAS6154Mask"))),
@@ -595,7 +630,7 @@ func main() {
 		wsChild|wsVisible|ssOwnerDraw, 0, 0, 0, 0, hwndMain, idLegend, hInst, 0)
 	// Group boxes after the buttons: lower in the z-order, so they never paint over them.
 	odisTitle := "ODIS / ContiTool: install the VAS6154 mask and test it"
-	if hexDrv.available() || elmDrv.available() {
+	if anyDriver() {
 		odisTitle = "ODIS / ContiTool, last step for every interface: install the VAS6154 mask and test it (a VAS5054A needs only this)"
 	}
 	groups[0] = control(odisTitle, bsGroupBox|wsClipSiblings, 0)
@@ -618,9 +653,17 @@ func main() {
 		groups[3] = control("ELM327 dongle (iCar Pro, other Bluetooth or USB ELM327) as VAS6154, EXPERIMENTAL: steps 1-3, then the ODIS section below",
 			bsGroupBox|wsClipSiblings, 0)
 	}
+	if slcDrv.available() {
+		slcToggle = button(slcDrv.toggleLabel(), idSlc)
+		rows[4] = []uintptr{button("1. Find SLCAN adapter (CANable, USBtin, CANUSB...)", idSlcFind),
+			button("2. Run SLCAN test", idSlcRun), slcToggle, button("Open SLCAN log", idSlcLog)}
+		stepOfBtn[rows[4][0]], stepOfBtn[rows[4][1]], stepOfBtn[slcToggle] = "slc1", "slc2", "slc3"
+		groups[4] = control("SLCAN CAN adapter (CANable / USBtin / Lawicel CANUSB with slcan firmware) as VAS6154: steps 1-3, then the ODIS section below",
+			bsGroupBox|wsClipSiblings, 0)
+	}
 	hint := "Follow the orange buttons: \"1. Install\" once, then \"2. Run test\" (VAS5054A plugged in, ODIS closed)."
-	if hexDrv.available() {
-		hint = "Follow the orange buttons. VAS5054A: ODIS section only. HEX-V2 / ELM327: its steps 1-3 first."
+	if anyDriver() {
+		hint = "Follow the orange buttons. VAS5054A: ODIS section only. HEX-V2 / ELM327 / SLCAN: its steps 1-3 first."
 	}
 	hwndStatus, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))),
 		uintptr(unsafe.Pointer(u16(hint))),

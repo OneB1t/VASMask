@@ -50,7 +50,7 @@ func (d *driver) statsFile() string { return filepath.Join(exeDir, d.dir, d.dir+
 // were written last.
 func statSources() []statSource {
 	var cable, shim []statSource
-	for _, d := range []*driver{hexDrv, elmDrv} {
+	for _, d := range allDrivers {
 		if d.available() {
 			cable = append(cable, statSource{d.label, d.statsFile()})
 		}
@@ -336,9 +336,9 @@ func clearStats() {
 func createStatsPanel(hInst, monoFont uintptr, control func(string, uintptr, uintptr) uintptr) {
 	statsClear = control("Clear statistics", 0, idStatsClear)
 	title := "Live statistics, every second: diagnostic messages through the VAS6154 shim (VAS5054A)"
-	if hexDrv.available() || elmDrv.available() {
+	if anyDriver() {
 		title = "Live statistics, every second: diagnostic messages through the VAS6154 shim (VAS5054A and every interface), " +
-			"CAN frames of the HEX-V2 / ELM327 drivers"
+			"CAN frames of the HEX-V2 / ELM327 / SLCAN drivers"
 	}
 	statsGroup = control(title, bsGroupBox|wsClipSiblings, 0)
 	statsText, _, _ = pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(u16("EDIT"))), 0,
